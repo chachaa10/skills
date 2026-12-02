@@ -59,6 +59,8 @@ Full workflow details live in [`git-commit/SKILL.md`](git-commit/SKILL.md). Stag
 ./git-commit/test-git-add-hunks.sh
 ```
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules.
+
 ## License
 
 [MIT](LICENSE) © 2026 Chalex.
