@@ -3,6 +3,7 @@
 Turn a working tree into short, reviewable Conventional Commits — one reason per commit.
 
 [![skills.sh](https://skills.sh/b/chachaa10/git-commit-skill)](https://skills.sh/chachaa10/git-commit-skill)
+[![test](https://github.com/chachaa10/git-commit-skill/actions/workflows/test.yml/badge.svg)](https://github.com/chachaa10/git-commit-skill/actions/workflows/test.yml)
 
 ## Why use this instead of letting the agent decide?
 
