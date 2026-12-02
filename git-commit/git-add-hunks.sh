@@ -2,10 +2,11 @@
 #
 # git-add-hunks.sh - the safe, agent-first git add.
 #
-# Stages whole paths (content, mode, deletion, rename, binary, symlink) or
-# selected hunks of one file. Updates the index only; never writes the worktree.
-# Every run reports secret-named files and high-confidence content signatures
-# among the paths in scope; matched values and opaque tokens are never printed.
+# Stages whole paths (content, mode, deletion, rename, binary, symlink),
+# selected hunks of one file, or selected patch-file line ranges of one file.
+# Updates the index only; never writes the worktree. Every run reports
+# secret-named files and high-confidence content signatures among the paths
+# in scope; matched values and opaque tokens are never printed.
 #
 # Requires: bash 4+, git.
 #
@@ -379,24 +380,31 @@ usage() {
 Usage: $PROG [options] <path>...
        $PROG --list <file>
        $PROG --hunks <file> [hunk...]
+       $PROG --list --lines <file>
+       $PROG --lines <file> N[-M]...
 
-Stage paths whole, like git add, or selected hunks of one file.
+Stage paths whole, like git add, selected hunks of one file, or selected
+patch-file line ranges of one file.
 Diffs printed by this script are redacted: lines matching a credential
 signature or holding a long opaque value are shown as '[REDACTED]', and
 secret-named files are never printed.
 The --review mode applies the same filter to the whole working tree.
 
-Without hunk selectors, each path is staged whole, including content,
-mode, deletion, rename, binary, and symlink changes. With numeric
-selectors after one file, only those hunks are staged; stage other whole
-paths in a separate call. Mode changes stay unstaged. Symlinks are always
-staged whole. Directories and submodule paths are refused; pass files or
-use plain git add.
+Without selectors, each path is staged whole, including content, mode,
+deletion, rename, binary, and symlink changes. With numeric selectors after
+one file, only those hunks are staged; with --lines and numeric patch-line
+selectors, only those lines are staged. Stage other whole paths in a
+separate call. Mode changes stay unstaged. Symlinks are always staged
+whole. Directories and submodule paths are refused; pass files or use
+plain git add.
 
 Options:
   -l, --list          List hunks of one file and exit.
   -a, --all           Stage every hunk of one file (content only).
   -H, --hunks         Force hunk mode: <file> [hunk...].
+      --lines         Line mode: with --list, show numbered redacted patch
+                      lines; otherwise stage patch lines N or N-M. Uses a
+                      zero-context diff and applies to the index only.
   -P, --paths         Force whole-path mode: <path>...
   -c, --context N     Context lines per hunk (default: 0).
   -n, --dry-run       Print what would be staged; change nothing.
@@ -413,6 +421,15 @@ Examples:
   $PROG --review --staged           inspect only the index
   $PROG --all src/cart.js           all hunks, content only
   $PROG old.js new.js               stage a move
+  $PROG --list --lines src/cart.js  show numbered patch lines
+  $PROG --lines src/cart.js 7 10    stage patch lines 7 and 10
+
+Line numbers are positions in the zero-context patch printed by
+'--list --lines', not source line numbers. They shift after every staging
+change, so re-run --list --lines before each commit. --lines cannot be
+combined with --context, --hunks, --all, --paths, or --review. A path with a
+secret filename, a content finding, or an opaque value in the selected diff
+is refused; no part of it is staged.
 
 Secret false positives:
   Put .secret-ignore at the repository root (the directory printed by
@@ -545,17 +562,38 @@ path_diff_to_file() {
     return 0
 }
 
+secret_line_count() {
+    local diff=$1 count heuristic
+
+    count=$(grep -cEi -e "$SECRET_RE" "$diff" || true)
+    count=${count:-0}
+    heuristic=$(find_heuristic_secret_lines "$diff" | wc -l)
+    printf '%d\n' "$((count + heuristic))"
+}
+
 scan_secrets_file() {
     local diff=$1
     local label=$2
     local count
 
-    count=$(grep -cEi -e "$SECRET_RE" "$diff" || true)
-    count=${count:-0}
-    heuristic=$(find_heuristic_secret_lines "$diff" | wc -l)
-    count=$((count + heuristic))
+    count=$(secret_line_count "$diff")
     if (( count > 0 )); then
         warn "possible secret in '$label' on $count line(s); values withheld"
+    fi
+}
+
+# Line selection is only allowed on a path with a clean secret report: a
+# filename or content finding, or an opaque value in the selected diff.
+gate_line_secrets() {
+    local label=$1 diff=$2
+
+    if is_sensitive_path "$label"; then
+        warn "secret reported for '$label'; no part staged"
+        exit 1
+    fi
+    if (( $(secret_line_count "$diff") > 0 )); then
+        warn "possible secret in '$label'; no part staged"
+        exit 1
     fi
 }
 
@@ -665,6 +703,42 @@ list_hunks() {
     ' "$1"
 }
 
+refuse_line_symlink() {
+    if [[ -L "$repo_root/$file_rel" ]]; then
+        die "symlink; stage it whole with: $PROG -- '$file_rel'"
+    fi
+}
+
+# Show the patch-file line numbers used by --line selectors. Redaction keeps
+# the line count intact, so numbering after it still refers to the real diff.
+list_numbered_lines() {
+    local file=$1 label=$2
+
+    printf 'file: %s\n' "$label"
+    if is_sensitive_path "$label"; then
+        printf 'lines: withheld (secret-bearing path)\n'
+        return 0
+    fi
+    printf 'lines: %d\n' "$(wc -l < "$file")"
+    print_redacted_diff "$file" "$label" | awk '{ printf "%3d  %s\n", NR, $0 }'
+}
+
+list_lines() {
+    local input=$1
+
+    file_rel=$(resolve_path "$input") || exit $?
+    refuse_line_symlink
+    report_secret_files "$file_rel"
+    diff_file="$tmp_dir/diff.patch"
+    if ! path_diff_to_file "$file_rel" 0 "$diff_file"; then
+        die "git diff failed for '$file_rel'"
+    fi
+    if [[ ! -s "$diff_file" ]]; then
+        die "no unstaged changes in '$file_rel'"
+    fi
+    list_numbered_lines "$diff_file" "$file_rel"
+}
+
 build_selection() {
     local select_all=$1
     shift
@@ -700,6 +774,81 @@ build_selection() {
 
     local IFS=,
     printf '%s' "${parts[*]}"
+}
+
+build_line_selection() {
+    local -a args=("$@")
+    local -a parts=()
+    local arg start end n i total
+
+    (( ${#args[@]} > 0 )) || die "no line ranges selected; pass patch line numbers or use --list --lines"
+    total=$(wc -l < "$diff_file")
+
+    for arg in "${args[@]}"; do
+        if [[ "$arg" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+            start=$((10#${BASH_REMATCH[1]}))
+            end=$((10#${BASH_REMATCH[2]}))
+        elif [[ "$arg" =~ ^[0-9]+$ ]]; then
+            start=$((10#$arg))
+            end=$start
+        else
+            die "invalid line selector '$arg'; use N or N-M"
+        fi
+        (( start >= 1 && end >= start && end <= total )) || die "line range '$arg' is out of range (1-$total)"
+        parts+=("$start-$end")
+    done
+
+    local IFS=,
+    printf '%s' "${parts[*]}"
+}
+
+# Keep the diff header, then emit selected patch lines. A hunk header is
+# restored before its first selected line so --recount can repair the counts.
+build_line_patch() {
+    local selection=$1
+
+    awk -v sel="$selection" '
+        BEGIN {
+            n = split(sel, ranges, ",")
+            for (i = 1; i <= n; i++) {
+                split(ranges[i], pair, "-")
+                lo[i] = pair[1] + 0
+                hi[i] = pair[2] + 0
+            }
+            in_hunk = 0
+            header_shown = 0
+            header = ""
+        }
+        function wanted(nr,    i) {
+            for (i = 1; i <= n; i++) {
+                if (nr >= lo[i] && nr <= hi[i]) return 1
+            }
+            return 0
+        }
+        !in_hunk && !/^@@/ { print; next }
+        /^@@/ {
+            in_hunk = 1
+            header = $0
+            header_shown = 0
+            if (wanted(NR)) { print; header_shown = 1 }
+            next
+        }
+        wanted(NR) {
+            if (!header_shown) { print header; header_shown = 1 }
+            print
+        }
+    ' "$diff_file" > "$patch_file"
+
+    if ! grep -q '^@@' "$patch_file"; then
+        die "no hunk lines selected; use the numbers printed by --list --lines"
+    fi
+    if ! awk '
+        /^@@/ { hunk = 1; next }
+        hunk && /^[+-]/ && !/^(--- |\+\+\+ )/ { found = 1 }
+        END { exit !found }
+    ' "$patch_file"; then
+        die "no changed lines selected; use the numbers printed by --list --lines"
+    fi
 }
 
 build_patch() {
@@ -797,6 +946,41 @@ stage_hunks() {
     printf 'staged %d hunk(s) from %s\n' "$count" "$file_rel"
 }
 
+# Single-file mode: stage selected patch-file line ranges.
+stage_lines() {
+    local dry_run=$1
+    local input=$2
+    shift 2
+    local -a line_args=("$@")
+    local selection
+
+    file_rel=$(resolve_path "$input") || exit $?
+    refuse_line_symlink
+    report_secret_files "$file_rel"
+
+    diff_file="$tmp_dir/diff.patch"
+    patch_file="$tmp_dir/selected.patch"
+
+    make_diff 0
+    check_diff_shape
+    warn_mode_change
+    warn_binary "$diff_file" "$file_rel"
+
+    selection=$(build_line_selection "${line_args[@]}")
+    build_line_patch "$selection"
+    gate_line_secrets "$file_rel" "$patch_file"
+    scan_secrets_file "$patch_file" "$file_rel"
+
+    if [[ "$dry_run" == true ]]; then
+        check_patch
+        print_redacted_diff "$patch_file" "$file_rel"
+        return 0
+    fi
+
+    apply_patch
+    printf 'staged %d line range(s) from %s\n' "${#line_args[@]}" "$file_rel"
+}
+
 show_review_diff() {
     local title=$1 file=$2 noun=$3
 
@@ -886,6 +1070,7 @@ main() {
     local dry_run=false
     local review=false
     local staged_only=false
+    local lines_mode=false
     local -a positional=()
 
     while (( $# > 0 )); do
@@ -904,6 +1089,10 @@ main() {
                 ;;
             -P|--paths)
                 force_paths=true
+                shift
+                ;;
+            --lines)
+                lines_mode=true
                 shift
                 ;;
             -c|--context)
@@ -950,7 +1139,7 @@ main() {
     if [[ "$review" == true ]]; then
         (( ${#positional[@]} == 0 )) || die "--review takes no paths"
         [[ "$dry_run" == false && "$list_only" == false && "$select_all" == false ]] || die "cannot combine --review with staging options"
-        [[ "$force_hunks" == false && "$force_paths" == false && "$context" == 0 ]] || die "cannot combine --review with staging options"
+        [[ "$force_hunks" == false && "$force_paths" == false && "$context" == 0 && "$lines_mode" == false ]] || die "cannot combine --review with staging options"
 
         repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not a git repository"
         repo_root=$(CDPATH= cd -P -- "$repo_root" && pwd -P) || die "cannot resolve repository root"
@@ -962,6 +1151,11 @@ main() {
     (( ${#positional[@]} > 0 )) || { usage >&2; die "missing path"; }
     [[ "$context" =~ ^[0-9]+$ ]] || die "context must be a non-negative integer"
     context=$((10#$context))
+
+    if [[ "$lines_mode" == true && "$list_only" == false ]]; then
+        (( context == 0 )) || die "cannot combine --lines with --context"
+        [[ "$force_hunks" == false && "$select_all" == false && "$force_paths" == false ]] || die "cannot combine --lines with --hunks, --all, or --paths"
+    fi
 
     if [[ "$force_paths" == true && ( "$list_only" == true || "$select_all" == true || "$force_hunks" == true ) ]]; then
         die "cannot combine --paths with --list, --all, or --hunks"
@@ -983,6 +1177,14 @@ main() {
     local -a rest=()
     if (( ${#positional[@]} > 1 )); then
         rest=("${positional[@]:1}")
+    fi
+
+    if [[ "$list_only" == true && "$lines_mode" == true ]]; then
+        (( ${#positional[@]} == 1 )) || die "cannot combine --list --lines with extra paths or numbers"
+        [[ "$force_hunks" == false && "$select_all" == false && "$force_paths" == false ]] || die "cannot combine --list --lines with --hunks, --all, or --paths"
+        (( context == 0 )) || die "cannot combine --lines with --context"
+        list_lines "${positional[0]}"
+        return 0
     fi
 
     if [[ "$list_only" == true ]]; then
@@ -1014,6 +1216,12 @@ main() {
                 break
             fi
         done
+    fi
+
+    if [[ "$lines_mode" == true ]]; then
+        (( ${#rest[@]} > 0 )) || die "no line ranges selected; pass patch line numbers (use --list --lines to see them)"
+        stage_lines "$dry_run" "$input" "${rest[@]}"
+        return 0
     fi
 
     if [[ "$hunk_mode" == true ]]; then

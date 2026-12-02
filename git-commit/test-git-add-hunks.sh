@@ -1628,6 +1628,247 @@ test_cli() {
     fi
 }
 
+# ------------------------------------------------------------------ lines
+
+test_lines_listing() {
+    local repo
+    repo=$(new_repo)
+    printf 'a\nb\nc\n' > "$repo/f.txt"
+    commit_all "$repo"
+    printf 'a\nB\nc\n' > "$repo/f.txt"
+
+    run_subject "$repo" --list --lines f.txt
+    assert_rc 0 "lines list: rc"
+    assert_out_has "file: f.txt" "lines list: path"
+    assert_out_has "lines: 7" "lines list: count"
+    assert_out_has "  1  diff --git a/f.txt b/f.txt" "lines list: numbered preamble"
+    assert_out_has "  5  @@" "lines list: numbered hunk header"
+    assert_out_has "  6  -b" "lines list: numbered removal"
+    assert_out_has "  7  +B" "lines list: numbered addition"
+}
+
+test_lines_stage() {
+    local repo
+    repo=$(new_repo)
+    printf 'a\nb\nc\nd\n' > "$repo/f.txt"
+    commit_all "$repo"
+    printf 'a\nB\nc\nD\n' > "$repo/f.txt"
+
+    run_subject "$repo" --lines f.txt 7
+    assert_rc 0 "lines stage: addition rc"
+    assert_staged_has "$repo" "+B" "lines stage: addition staged"
+    assert_staged_lacks "$repo" "-b" "lines stage: paired removal not staged"
+    assert_staged_lacks "$repo" "+D" "lines stage: other hunk not staged"
+    assert_unstaged_has "$repo" "+D" "lines stage: other hunk still unstaged"
+
+    git -C "$repo" reset -q
+    run_subject "$repo" --lines f.txt 9
+    assert_rc 0 "lines stage: removal rc"
+    assert_staged_has "$repo" "-d" "lines stage: removal staged"
+    assert_staged_lacks "$repo" "+D" "lines stage: paired addition not staged"
+    assert_out_has "staged 1 line range(s) from f.txt" "lines stage: report"
+}
+
+test_lines_secret_gate() {
+    local repo value aws
+    repo=$(new_repo)
+    value='fixtureOnlyValue123'
+    aws='AKIA1234567890ABCDEF'
+    printf 'a\nb\nc\n' > "$repo/f.txt"
+    commit_all "$repo"
+    printf 'a\nAPI_KEY=%s\nc\n' "$value" > "$repo/f.txt"
+
+    run_subject "$repo" --lines f.txt 7
+    assert_rc 1 "lines secret: heuristic gate rc"
+    assert_err_has "no part staged" "lines secret: heuristic warning"
+    assert_err_lacks "$value" "lines secret: heuristic value withheld"
+    assert_out_lacks "$value" "lines secret: heuristic value not printed"
+    assert_staged_empty "$repo" "lines secret: heuristic leaves index empty"
+
+    printf 'prefix %s suffix\n' "$aws" > "$repo/aws.txt"
+    run_subject "$repo" --lines aws.txt 7
+    assert_rc 1 "lines secret: signature gate rc"
+    assert_err_has "no part staged" "lines secret: signature warning"
+    assert_err_lacks "$aws" "lines secret: signature value withheld"
+    assert_staged_empty "$repo" "lines secret: signature leaves index empty"
+
+    printf 'plain line\n' > "$repo/.env"
+    run_subject "$repo" --list --lines .env
+    assert_out_has "lines: withheld" "lines secret: named file withheld from listing"
+    assert_out_lacks "plain line" "lines secret: named file content withheld"
+
+    run_subject "$repo" --lines .env 7
+    assert_rc 1 "lines secret: named file gate rc"
+    assert_err_has "no part staged" "lines secret: named file warning"
+    assert_staged_empty "$repo" "lines secret: named file leaves index empty"
+}
+
+test_lines_cli() {
+    local repo clean
+    repo=$(new_repo)
+    printf 'a\nb\nc\n' > "$repo/f.txt"
+    commit_all "$repo"
+    printf 'a\nB\nc\n' > "$repo/f.txt"
+
+    run_subject "$repo" --dry-run --lines f.txt 7
+    assert_rc 0 "lines cli: dry-run rc"
+    assert_out_has "diff --git" "lines cli: dry-run patch"
+    assert_staged_empty "$repo" "lines cli: dry-run leaves index empty"
+
+    run_subject "$repo" --lines f.txt
+    assert_rc 1 "lines cli: missing selectors rc"
+    assert_err_has "no line ranges selected" "lines cli: missing selectors message"
+
+    run_subject "$repo" --lines f.txt x
+    assert_rc 1 "lines cli: invalid selector rc"
+    assert_err_has "invalid line selector" "lines cli: invalid selector message"
+
+    run_subject "$repo" --lines f.txt 0
+    assert_rc 1 "lines cli: zero selector rc"
+    assert_err_has "out of range" "lines cli: zero selector message"
+
+    run_subject "$repo" --lines f.txt 99
+    assert_rc 1 "lines cli: large selector rc"
+    assert_err_has "out of range" "lines cli: large selector message"
+
+    run_subject "$repo" --lines f.txt 3-2
+    assert_rc 1 "lines cli: reversed range rc"
+    assert_err_has "out of range" "lines cli: reversed range message"
+
+    run_subject "$repo" --lines f.txt 1
+    assert_rc 1 "lines cli: preamble selector rc"
+    assert_staged_empty "$repo" "lines cli: preamble selector stages nothing"
+
+    run_subject "$repo" --lines f.txt 5
+    assert_rc 1 "lines cli: header-only selector rc"
+    assert_err_has "no changed lines" "lines cli: header-only selector message"
+
+    run_subject "$repo" -c 2 --lines f.txt 7
+    assert_rc 1 "lines cli: context rc"
+    assert_err_has "cannot combine --lines with --context" "lines cli: context message"
+
+    run_subject "$repo" --lines f.txt 7 --hunks
+    assert_rc 1 "lines cli: hunks mode rc"
+    assert_err_has "cannot combine" "lines cli: hunks mode message"
+
+    run_subject "$repo" --list --lines --all f.txt
+    assert_rc 1 "lines cli: list with all rc"
+    assert_err_has "cannot combine" "lines cli: list with all message"
+
+    run_subject "$repo" --lines f.txt 7 --all
+    assert_rc 1 "lines cli: all mode rc"
+    assert_err_has "cannot combine" "lines cli: all mode message"
+
+    run_subject "$repo" --lines f.txt 7 --paths
+    assert_rc 1 "lines cli: paths mode rc"
+    assert_err_has "cannot combine" "lines cli: paths mode message"
+
+    run_subject "$repo" --review --lines
+    assert_rc 1 "lines cli: review rc"
+    assert_err_has "cannot combine" "lines cli: review message"
+
+    run_subject "$repo" --lines f.txt 7
+    assert_rc 0 "lines cli: valid rc"
+    if grep -q '^B$' "$repo/f.txt"; then
+        pass "lines cli: worktree untouched"
+    else
+        fail "lines cli: worktree untouched" "worktree changed"
+    fi
+
+    clean="$TMP_ROOT/lines-clean"
+    mkdir -p "$clean"
+    set +e
+    ( cd "$repo" && TMPDIR="$clean" "$SUBJECT" --lines f.txt 99 ) >/dev/null 2>&1
+    CUR_RC=$?
+    set -e
+    assert_rc 1 "lines cli: cleanup failure rc"
+    if [[ -z "$(ls -A "$clean")" ]]; then
+        pass "lines cli: cleanup leaves temp dir empty"
+    else
+        fail "lines cli: cleanup leaves temp dir empty" "leftovers: $(ls -A "$clean")"
+    fi
+}
+
+test_lines_untracked() {
+    local repo
+    repo=$(new_repo)
+    printf 'a\nb\nc\nd\n' > "$repo/f.txt"
+    commit_all "$repo"
+    printf 'feature line\ntest line\n' > "$repo/new.txt"
+
+    run_subject "$repo" --list --lines new.txt
+    assert_rc 0 "lines untracked: list rc"
+    assert_out_has "lines: 8" "lines untracked: line count"
+
+    run_subject "$repo" --lines new.txt 7
+    assert_rc 0 "lines untracked: first reason rc"
+    assert_staged_has "$repo" "+feature line" "lines untracked: first reason staged"
+    assert_staged_lacks "$repo" "+test line" "lines untracked: second reason not staged"
+    assert_unstaged_has "$repo" "+test line" "lines untracked: second reason left unstaged"
+
+    run_subject "$repo" --list --lines new.txt
+    assert_rc 0 "lines untracked: re-list rc"
+    assert_out_has "  6  +test line" "lines untracked: numbers reflect current diff"
+
+    run_subject "$repo" --lines new.txt 6
+    assert_rc 0 "lines untracked: second reason rc"
+    assert_staged_has "$repo" "+test line" "lines untracked: second reason staged"
+    assert_unstaged_empty "$repo" "lines untracked: nothing left unstaged"
+
+    printf 'a\nB\nc\nD\n' > "$repo/f.txt"
+    git -C "$repo" reset -q
+    run_subject "$repo" --lines f.txt 7 10
+    assert_rc 0 "lines ranges: multiple rc"
+    assert_staged_has "$repo" "+B" "lines ranges: first range staged"
+    assert_staged_has "$repo" "+D" "lines ranges: second range staged"
+    assert_out_has "staged 2 line range(s) from f.txt" "lines ranges: report"
+}
+
+test_lines_redaction() {
+    local repo value gh_token
+    repo=$(new_repo)
+    value='fixtureOnlyValue123'
+    gh_token='abcdefghijklmnopqrstuvwxyz0123456789'
+    printf 'a\nb\nc\n' > "$repo/f.txt"
+    commit_all "$repo"
+    printf 'a\nAPI_KEY=%s\nc\n' "$value" > "$repo/f.txt"
+    printf 'ghp_%s\n' "$gh_token" > "$repo/token.txt"
+
+    run_subject "$repo" --list --lines f.txt
+    assert_rc 0 "lines redaction: list rc"
+    assert_out_has "  7  +[REDACTED]" "lines redaction: numbered redacted line"
+    assert_out_lacks "$value" "lines redaction: value withheld"
+
+    run_subject "$repo" --list --lines token.txt
+    assert_rc 0 "lines redaction: signed file list rc"
+    assert_out_has "lines: withheld (secret-bearing path)" "lines redaction: signed file withheld"
+    assert_out_lacks "$gh_token" "lines redaction: signed value withheld"
+}
+
+test_lines_file_types() {
+    local repo
+    repo=$(new_repo)
+    printf 'target\n' > "$repo/target"
+    ln -s target "$repo/link"
+    commit_all "$repo"
+    ln -sfn target2 "$repo/link"
+
+    run_subject "$repo" --list --lines link
+    assert_rc 1 "lines types: symlink list rc"
+    assert_err_has "stage it whole" "lines types: symlink list message"
+
+    run_subject "$repo" --lines link 6
+    assert_rc 1 "lines types: symlink stage rc"
+    assert_err_has "stage it whole" "lines types: symlink stage message"
+    assert_staged_empty "$repo" "lines types: symlink leaves index empty"
+
+    printf '\0\1binary\0' > "$repo/blob.bin"
+    run_subject "$repo" --lines blob.bin 6
+    assert_rc 1 "lines types: binary rc"
+    assert_err_has "binary file" "lines types: binary warning"
+    assert_staged_empty "$repo" "lines types: binary leaves index empty"
+}
+
 # ------------------------------------------------------------------ run
 
 test_core_tracked
@@ -1666,6 +1907,13 @@ test_review_unknown_formats
 test_paths_mode
 test_hunks_mode
 test_cli
+test_lines_listing
+test_lines_stage
+test_lines_secret_gate
+test_lines_cli
+test_lines_untracked
+test_lines_redaction
+test_lines_file_types
 
 printf '\n%d tests, %d failures\n' "$TESTS" "$FAILS"
 if (( FAILS > 0 )); then
