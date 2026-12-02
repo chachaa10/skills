@@ -8,7 +8,7 @@ Split along the reasons. These rules decide the edges:
 - A lockfile change rides with the dependency change that caused it.
 - Formatting or mass whitespace and line-ending churn gets a `style` commit; warn when the churn looks accidental.
 - A submodule pointer, a chmod, a symlink change, and a large or binary file each get their own commit; warn on the large or binary one.
-- Generated output (`dist/`, `build/`, `node_modules/`, `.next/`, `__pycache__/`) stays out. Suggest the `.gitignore` line and a `chore(git): ignore build output` commit.
+- Generated output in the user’s repository (`dist/`, `build/`, `node_modules/`, `.next/`, `__pycache__/`) stays out. Suggest the `.gitignore` line and a `chore(git): ignore build output` commit. This skill’s committed `git-commit/dist/` is an intentional exception: it lets users run the tool with no build step, and CI checks its freshness.
 
 ## Renames and moves
 
@@ -20,13 +20,13 @@ Most new files hold one reason; stage them whole. For two reasons, use the patch
 
 ## One file, several reasons
 
-Use the stager to split a file by hunk. Re-run `git-add-hunks.sh --list <path>` after each commit; hunk numbers are relative to the current unstaged diff.
+Use the stager to split a file by hunk. Re-run `bin/git-add-hunks.js --list <path>` after each commit; hunk numbers are relative to the current unstaged diff.
 
 For a line-level split inside one hunk, use the stager's line mode:
 
-1. `git-add-hunks.sh --list --lines <path>` — redacted patch with patch-file line numbers (zero context).
-2. `git-add-hunks.sh --lines <path> N[-M]...` — stage those patch lines; the stager restores the hunk header, applies to the index with `--recount --unidiff-zero`, and keeps its patch files in a temp dir it removes. Selecting only the `+` line stages an insertion; only the `-` line stages a deletion.
-3. Re-run `--list --lines <path>` after each commit; numbers are relative to the current unstaged diff.
+1. `bin/git-add-hunks.js --list --lines <path>` — redacted patch with patch-file line numbers (zero context).
+2. `bin/git-add-hunks.js --lines <path> N[-M]...` — stage those patch lines; the stager restores the hunk header, applies to the index with `--recount --unidiff-zero`, and keeps its patch files in a temp dir it removes. Selecting only the `+` line stages an insertion; only the `-` line stages a deletion.
+3. Re-run `bin/git-add-hunks.js --list --lines <path>` after each commit; numbers are relative to the current unstaged diff.
 
 The stager stages no part of a path with a secret report — a secret-named file, a content signature, or an opaque value in the selected diff — and warns instead.
 

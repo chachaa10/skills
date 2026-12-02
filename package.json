@@ -1,0 +1,25 @@
+{
+  "name": "git-add-hunks-dev",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "lint": "oxlint --type-aware --deny-warnings --report-unused-disable-directives .",
+    "format": "oxfmt --write .",
+    "format:check": "oxfmt --check .",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "check:dist": "npm run build && node scripts/check-dist.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "typescript": "7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=24.12.0"
+  }
+}

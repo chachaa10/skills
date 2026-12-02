@@ -1,0 +1,78 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import", "vitest", "node", "promise"],
+  "jsPlugins": ["./lint/no-comments-plugin.mjs"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error",
+    "pedantic": "error",
+    "perf": "error",
+    "style": "error",
+    "nursery": "warn"
+  },
+  "rules": {
+    "zero-comments/no-comments": "error",
+    "eslint/eqeqeq": "error",
+    "eslint/no-var": "error",
+    "eslint/prefer-const": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-non-null-assertion": "error",
+    "import/no-named-export": "off",
+    "import/consistent-type-specifier-style": "off",
+    "import/group-exports": "off",
+    "import/exports-last": "off",
+    "import/no-nodejs-modules": "off",
+    "eslint/func-style": "off",
+    "eslint/no-magic-numbers": "off",
+    "eslint/one-var": "off",
+    "eslint/sort-keys": "off",
+    "eslint/sort-imports": "off",
+    "eslint/curly": "off",
+    "eslint/no-ternary": "off",
+    "eslint/no-await-in-loop": "off",
+    "eslint/max-params": "off",
+    "eslint/id-length": "off",
+    "eslint/require-unicode-regexp": "off",
+    "typescript/method-signature-style": "off",
+    "typescript/prefer-readonly-parameter-types": "off",
+    "vitest/padding-around-all": "off",
+    "vitest/padding-around-expect-groups": "off",
+    "vitest/no-importing-vitest-globals": "off",
+    "vitest/require-hook": "off",
+    "promise/avoid-new": "off",
+    "promise/prefer-await-to-callbacks": "off"
+  },
+  "overrides": [
+    { "files": ["git-commit/src/cli.ts"], "rules": { "eslint/max-lines": "off" } },
+    {
+      "files": ["git-commit/test/helpers/*.ts"],
+      "rules": { "vitest/valid-expect": "off", "unicorn/no-array-sort": "off" }
+    },
+    {
+      "files": ["git-commit/test/**/*.test.ts"],
+      "rules": {
+        "eslint/max-lines": "off",
+        "eslint/max-lines-per-function": "off",
+        "eslint/max-statements": "off",
+        "vitest/prefer-expect-assertions": "off",
+        "vitest/expect-expect": "off",
+        "vitest/prefer-to-be-truthy": "off",
+        "typescript/no-unnecessary-template-expression": "off",
+        "typescript/strict-void-return": "off",
+        "unicorn/no-await-expression-member": "off"
+      }
+    },
+    {
+      "files": ["lint/no-comments-plugin.mjs"],
+      "rules": {
+        "eslint/no-continue": "off",
+        "typescript/no-unsafe-call": "off",
+        "typescript/no-unsafe-member-access": "off",
+        "typescript/no-unsafe-assignment": "off"
+      }
+    }
+  ],
+  "env": { "builtin": true, "node": true, "vitest": true },
+  "ignorePatterns": ["git-commit/dist/**", "git-commit/references/**", "node_modules/**"]
+}

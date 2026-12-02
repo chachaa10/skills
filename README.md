@@ -14,7 +14,7 @@ A free-form agent commit is fast but unpredictable: it can sweep up unrelated fi
 | Broad staging such as `git add -A` | Exact paths or individual hunks only |
 | Mixed concerns in one commit | One reason per commit |
 | Secret review left to chance | Secret-named files and high-confidence credential signatures are checked; diff output is redacted, including opaque tokens, so values stay out of the model's context |
-| Unclear scope or message | `type(scope): description` by default; your message always wins |
+| Unclear scope or message | `type(scope): description` by default; your subject wins, format fixes reported |
 | Push timing is ambiguous | Pushes only when you explicitly say `push to main` |
 | You have to inspect the transcript to know what happened | Ends with a concise report of commits, guessed scopes, warnings, and push outcome |
 
@@ -22,7 +22,7 @@ The result is history you can review and revert with confidence, with fewer acci
 
 ## Install
 
-Node.js 22.20+ is needed for the `npx skills` CLI.
+Node.js 24.12+ is required to run the skill. Users need no build or install step beyond installing it.
 
 ```bash
 # current project
@@ -47,13 +47,13 @@ Only the last form pushes. Anything less explicit stops at the commit.
 
 ## Guardrails
 
-- Conventional Commits by default; a user-supplied message wins.
+- Conventional Commits by default; the user’s subject wins, with missing scope or format fixes reported.
 - No bulk staging: `git add -A`, `git add .`, and `git commit -a` are excluded.
-- Change content is inspected through the stager's read-only `--review` mode; matching diff lines and opaque values become `[REDACTED]` and secret-bearing files are withheld entirely.
+- Change content is inspected through `git-commit/bin/git-add-hunks.js --review`; matching diff lines and opaque values become `[REDACTED]` and secret-bearing files are withheld entirely.
 - Secret findings are reported with `path:line (label)` and never print the matched value.
 - A repo-root `.secret-ignore` can allowlist reviewed content findings; it cannot suppress name-based findings or line redaction. The stager's `--help` documents the format.
 
-Full workflow details live in [`git-commit/SKILL.md`](git-commit/SKILL.md). Staging modes live in `git-commit/git-add-hunks.sh --help`. Reporting and trust notes live in [`SECURITY.md`](SECURITY.md).
+Full workflow details live in [`git-commit/SKILL.md`](git-commit/SKILL.md). Staging modes live in `git-commit/bin/git-add-hunks.js --help`. Reporting and trust notes live in [`SECURITY.md`](SECURITY.md).
 
 ## False positives
 
@@ -65,15 +65,24 @@ Put `.secret-ignore` at the repository root — the same directory as `.git`, no
 ^tests/fixtures/aws\.txt:1 \(AWS access key\)$
 ```
 
-After editing, rerun the stager or `git-add-hunks.sh --review`: allowlisted content findings are counted as ignored and are no longer withheld. The file cannot suppress name-based findings such as `.env` or `key.pem`, and it does not disable line-level `[REDACTED]` output.
+After editing, rerun `git-commit/bin/git-add-hunks.js --review`: allowlisted content findings are counted as ignored and are no longer withheld. The file cannot suppress name-based findings such as `.env` or `key.pem`, and it does not disable line-level `[REDACTED]` output.
 
 ## Development
 
+Contributors need Node.js 24.12+ and a dev-only install. Users of the installed skill run the committed `git-commit/bin/git-add-hunks.js` with no npm step.
+
 ```bash
-./git-commit/test-git-add-hunks.sh
+npm ci
+npm test
+npm run lint
+npm run format
+npm run format:check
+npm run typecheck
+npm run build
+npm run check:dist
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules.
+`npm run format` applies formatting; `npm run format:check` verifies it. See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules.
 
 ## License
 

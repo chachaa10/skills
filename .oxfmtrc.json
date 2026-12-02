@@ -1,0 +1,20 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "semi": true,
+  "singleQuote": true,
+  "trailingComma": "all",
+  "printWidth": 100,
+  "tabWidth": 2,
+  "useTabs": false,
+  "endOfLine": "lf",
+  "arrowParens": "always",
+  "bracketSpacing": true,
+  "bracketSameLine": false,
+  "insertFinalNewline": true,
+  "quoteProps": "as-needed",
+  "objectWrap": "collapse",
+  "sortImports": true,
+  "sortPackageJson": true,
+  "jsdoc": false,
+  "ignorePatterns": ["git-commit/dist/**", "git-commit/references/**", "node_modules/**", "**/*.md"]
+}
