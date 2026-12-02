@@ -930,19 +930,25 @@ test_secrets() {
     run_subject "$repo" -n f.txt 1
     assert_rc 0 "secret added: dry-run rc"
     assert_err_has "possible secret" "secret added: warning"
-    assert_err_has "API_KEY=abc123" "secret added: match shown"
+    assert_err_lacks "abc123" "secret added: value withheld from warning"
+    assert_out_lacks "API_KEY=abc123" "secret added: value withheld from diff"
+    assert_out_has "[REDACTED]" "secret added: diff line redacted"
 
     run_subject "$repo" --list f.txt
     assert_err_lacks "possible secret" "secret added: list does not scan"
+    assert_out_lacks "API_KEY=abc123" "secret added: list withholds value"
+    assert_out_has "[REDACTED]" "secret added: list line redacted"
 
     printf 'a\npassword: changeme\nc\n' > "$repo/f.txt"
     run_subject "$repo" -n f.txt 1
     assert_rc 0 "secret placeholder: rc"
     assert_err_has "possible secret" "secret placeholder: warning"
+    assert_err_lacks "changeme" "secret placeholder: value withheld"
 
     printf 'a\nPASSWORD: hunter2\nc\n' > "$repo/f.txt"
     run_subject "$repo" -n f.txt 1
-    assert_err_has "PASSWORD: hunter2" "secret uppercase: warning"
+    assert_err_has "possible secret" "secret uppercase: warning"
+    assert_err_lacks "hunter2" "secret uppercase: value withheld"
 
     local repo2
     repo2=$(new_repo)
@@ -1400,6 +1406,53 @@ test_secret_content() {
     assert_out_has "secret content check: no findings" "content: binary skipped"
 }
 
+test_secret_redaction() {
+    local repo
+    repo=$(new_repo)
+    printf 'a\nb\nc\n' > "$repo/f.txt"
+    commit_all "$repo"
+    printf 'a\nAPI_KEY=supersecret123\nc\n' > "$repo/f.txt"
+    printf 'ghp_abcdefghijklmnopqrstuvwxyz0123456789\n' > "$repo/token.txt"
+    printf 'API_TOKEN=envvalue123456\n' > "$repo/.env"
+    printf -- '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecretmaterial\n-----END RSA PRIVATE KEY-----\n' > "$repo/keys.txt"
+
+    run_subject "$repo" --review
+    assert_rc 0 "review: rc"
+    assert_err_has "possible secret" "review: warns without values"
+    assert_err_lacks "supersecret123" "review: warning withholds value"
+    assert_out_lacks "supersecret123" "review: worktree diff withholds value"
+    assert_out_lacks "ghp_abcdefghijklmnopqrstuvwxyz0123456789" "review: signature withheld"
+    assert_out_lacks "MIIEowIBAAKCAQEAsecretmaterial" "review: key body withheld"
+    assert_out_lacks "envvalue123456" "review: secret-named file withheld"
+    assert_out_has "content withheld" "review: secret-named file noted"
+    assert_out_has "[REDACTED]" "review: matched lines redacted"
+
+    run_subject "$repo" -n -- keys.txt
+    assert_rc 0 "secret-content dry-run: rc"
+    assert_out_lacks "MIIEowIBAAKCAQEAsecretmaterial" "secret-content dry-run: key body withheld"
+    assert_out_has "content withheld" "secret-content dry-run: noted"
+
+    run_subject "$repo" -n -- .env
+    assert_rc 0 "secret-named dry-run: rc"
+    assert_out_lacks "envvalue123456" "secret-named dry-run: value withheld"
+    assert_out_has "content withheld" "secret-named dry-run: noted"
+
+    run_subject "$repo" --review --staged
+    assert_rc 0 "review staged: rc"
+    assert_out_has "no staged changes" "review staged: empty index"
+    assert_out_lacks "supersecret123" "review staged: nothing leaked"
+
+    git -C "$repo" add -- f.txt .env
+    run_subject "$repo" --review --staged
+    assert_rc 0 "review staged: with staged secret rc"
+    assert_out_lacks "supersecret123" "review staged: value withheld"
+    assert_out_has "[REDACTED]" "review staged: line redacted"
+    assert_out_lacks "ghp_abcdefghijklmnopqrstuvwxyz0123456789" "review staged: only index shown"
+    assert_out_lacks "envvalue123456" "review staged: secret-named value withheld"
+    assert_out_has "withheld paths: .env" "review staged: withheld path listed"
+    assert_staged_has "$repo" "+API_KEY=supersecret123" "review staged: index untouched"
+}
+
 test_secret_ignore() {
     local repo
     repo=$(new_repo)
@@ -1506,6 +1559,22 @@ test_cli() {
     run_subject "$repo" --list
     assert_rc 1 "cli: list missing file rc"
 
+    run_subject "$repo" --staged
+    assert_rc 1 "cli: staged without review rc"
+    assert_err_has "requires --review" "cli: staged without review message"
+
+    run_subject "$repo" --review f.txt
+    assert_rc 1 "cli: review with path rc"
+    assert_err_has "takes no paths" "cli: review with path message"
+
+    run_subject "$repo" --review --dry-run
+    assert_rc 1 "cli: review with dry-run rc"
+    assert_err_has "cannot combine" "cli: review with dry-run message"
+
+    run_subject "$repo" --review
+    assert_rc 0 "cli: review rc"
+    assert_staged_empty "$repo" "cli: review leaves index unchanged"
+
     local clean="$TMP_ROOT/clean"
     mkdir -p "$clean"
     set +e
@@ -1553,6 +1622,7 @@ test_whole_secret
 test_secret_files
 test_secret_content
 test_secret_ignore
+test_secret_redaction
 test_paths_mode
 test_hunks_mode
 test_cli

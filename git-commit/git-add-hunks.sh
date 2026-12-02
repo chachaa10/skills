@@ -61,6 +61,17 @@ readonly CONTENT_SIGNATURES=(
     'Mailgun key|key-[0-9a-zA-Z]{32}'
 )
 
+# Neither warnings nor printed diffs may contain a credential value. This
+# pattern is used only to decide which whole lines to replace before output.
+readonly REDACT_RE=$(
+    parts=("$SECRET_RE")
+    for entry in "${CONTENT_SIGNATURES[@]}"; do
+        parts+=("${entry#*|}")
+    done
+    IFS='|'
+    printf '%s' "${parts[*]}"
+)
+
 repo_root=""
 file_rel=""
 diff_file=""
@@ -79,6 +90,49 @@ die() {
 
 warn() {
     printf '%s: warning: %s\n' "$PROG" "$*" >&2
+}
+
+# Replace every matching line before any diff reaches stdout. Keep the diff
+# marker so additions and removals stay legible; drop the rest of the line.
+redact_diff() {
+    local file=$1
+    local -a numbers=()
+    local n
+
+    while IFS= read -r n; do
+        numbers+=("$n")
+    done < <(grep -nEi -e "$REDACT_RE" "$file" | cut -d: -f1 || true)
+
+    if (( ${#numbers[@]} == 0 )); then
+        cat -- "$file"
+        return 0
+    fi
+
+    awk -v numbers="${numbers[*]}" '
+        BEGIN {
+            count = split(numbers, a, " ")
+            for (i = 1; i <= count; i++) hide[a[i]] = 1
+        }
+        hide[NR] {
+            marker = ($0 ~ /^[ +-]/) ? substr($0, 1, 1) : ""
+            print marker "[REDACTED]"
+            next
+        }
+        { print }
+    ' "$file"
+}
+
+# Files with a secret name or a content finding never have their contents
+# printed: a signature may match only one line of a credential whose other
+# lines are equally sensitive.
+print_redacted_diff() {
+    local file=$1 label=${2:-}
+
+    if [[ -n "$label" ]] && is_sensitive_path "$label"; then
+        printf '[content withheld from secret-bearing file]\n'
+        return 0
+    fi
+    redact_diff "$file"
 }
 
 is_secret_file() {
@@ -221,6 +275,19 @@ is_secret_ignored() {
     return 1
 }
 
+# A path is sensitive when its name is a credential store or when a
+# non-allowlisted content signature reports a finding anywhere in the file.
+is_sensitive_path() {
+    local rel=$1 finding
+
+    is_secret_file "$rel" && return 0
+    load_secret_ignores
+    while IFS= read -r finding; do
+        is_secret_ignored "$finding" || return 0
+    done < <(scan_secret_content "$rel")
+    return 1
+}
+
 report_secret_files() {
     local -a findings=()
     local -a content=()
@@ -266,6 +333,9 @@ Usage: $PROG [options] <path>...
        $PROG --hunks <file> [hunk...]
 
 Stage paths whole, like git add, or selected hunks of one file.
+Diffs printed by this script are redacted: lines matching a credential
+signature are shown as '[REDACTED]', and secret-named files are never printed.
+The --review mode applies the same filter to the whole working tree.
 
 Without hunk selectors, each path is staged whole, including content,
 mode, deletion, rename, binary, and symlink changes. With numeric
@@ -281,13 +351,17 @@ Options:
   -P, --paths         Force whole-path mode: <path>...
   -c, --context N     Context lines per hunk (default: 0).
   -n, --dry-run       Print what would be staged; change nothing.
+  -r, --review        Read-only: print redacted status and diffs; stage nothing.
+      --staged        With --review, show only the index diff.
   -h, --help          Show this help.
 
 Examples:
   $PROG src/cart.js                 stage the whole file
   $PROG src/a.js src/b.js           stage both whole
   $PROG src/cart.js 1 3             stage hunks 1 and 3
-  $PROG --list src/cart.js          show hunks
+  $PROG --list src/cart.js          show hunks (values redacted)
+  $PROG --review                    inspect all changes without raw values
+  $PROG --review --staged           inspect only the index
   $PROG --all src/cart.js           all hunks, content only
   $PROG old.js new.js               stage a move
 EOF
@@ -410,12 +484,12 @@ path_diff_to_file() {
 scan_secrets_file() {
     local diff=$1
     local label=$2
-    local matches
+    local count
 
-    matches=$(grep -nEi "$SECRET_RE" "$diff" || true)
-    if [[ -n "$matches" ]]; then
-        warn "possible secret in '$label'; review before committing:"
-        printf '%s\n' "$matches" >&2
+    count=$(grep -cEi -e "$SECRET_RE" "$diff" || true)
+    count=${count:-0}
+    if (( count > 0 )); then
+        warn "possible secret in '$label' on $count line(s); values withheld"
     fi
 }
 
@@ -464,7 +538,7 @@ stage_paths() {
         if [[ "$dry_run" == true ]]; then
             printf 'path: %s\n' "$rel"
             if [[ -s "$check_diff" ]]; then
-                cat -- "$check_diff"
+                print_redacted_diff "$check_diff" "$rel"
             else
                 printf '  (no changes)\n'
             fi
@@ -522,7 +596,7 @@ list_hunks() {
             next
         }
         h > 0 { printf "  %s\n", $0 }
-    ' "$diff_file"
+    ' "$1"
 }
 
 build_selection() {
@@ -605,7 +679,7 @@ stage_hunks() {
     local dry_run=$5
     shift 5
     local -a hunk_args=("$@")
-    local selection
+    local selection redacted
 
     file_rel=$(resolve_path "$input") || exit $?
 
@@ -634,7 +708,9 @@ stage_hunks() {
         fi
         printf 'file: %s\n' "$file_rel"
         printf 'hunks: %d\n' "$hunk_count"
-        list_hunks
+        redacted="$tmp_dir/list.redacted"
+        print_redacted_diff "$diff_file" "$file_rel" > "$redacted"
+        list_hunks "$redacted"
         return 0
     fi
 
@@ -644,7 +720,7 @@ stage_hunks() {
 
     if [[ "$dry_run" == true ]]; then
         check_patch
-        cat -- "$patch_file"
+        print_redacted_diff "$patch_file" "$file_rel"
         return 0
     fi
 
@@ -655,6 +731,86 @@ stage_hunks() {
     printf 'staged %d hunk(s) from %s\n' "$count" "$file_rel"
 }
 
+show_review_diff() {
+    local title=$1 file=$2 noun=$3
+
+    printf '%s\n' "$title"
+    if [[ -s "$file" ]]; then
+        scan_secrets_file "$file" "all paths"
+        redact_diff "$file"
+    else
+        printf 'no %s\n' "$noun"
+    fi
+}
+
+review_changes() {
+    local staged_only=$1
+    local -a paths=() untracked=() secret_paths=() exclude=() opts=()
+    local rel review_diff="$tmp_dir/review.patch" untracked_diff="$tmp_dir/untracked.patch"
+
+    opts=(--no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/)
+
+    if [[ "$staged_only" == true ]]; then
+        mapfile -t paths < <(git -C "$repo_root" diff --cached --name-only)
+    else
+        mapfile -t paths < <(
+            {
+                git -C "$repo_root" diff --cached --name-only
+                git -C "$repo_root" diff --name-only
+                git -C "$repo_root" ls-files --others --exclude-standard
+            } | sort -u
+        )
+        mapfile -t untracked < <(git -C "$repo_root" ls-files --others --exclude-standard)
+    fi
+
+    for rel in "${paths[@]}"; do
+        if is_sensitive_path "$rel"; then
+            secret_paths+=("$rel")
+        fi
+    done
+    for rel in "${secret_paths[@]}"; do
+        exclude+=(":(exclude,literal)$rel")
+    done
+
+    report_secret_files ${paths[@]+"${paths[@]}"}
+    if (( ${#secret_paths[@]} > 0 )); then
+        printf 'withheld paths: %s\n' "${secret_paths[*]}"
+    fi
+
+    if [[ "$staged_only" == true ]]; then
+        git -C "$repo_root" diff --cached "${opts[@]}" -- ${exclude[@]+"${exclude[@]}"} > "$review_diff"
+        show_review_diff "staged diff:" "$review_diff" "staged changes"
+        return 0
+    fi
+
+    printf 'status:\n'
+    git -C "$repo_root" status --short --untracked-files=all
+    printf '\n'
+    git -C "$repo_root" diff --cached "${opts[@]}" -- ${exclude[@]+"${exclude[@]}"} > "$review_diff"
+    show_review_diff "staged diff:" "$review_diff" "staged changes"
+    printf '\n'
+    git -C "$repo_root" diff "${opts[@]}" -- ${exclude[@]+"${exclude[@]}"} > "$review_diff"
+    show_review_diff "unstaged diff:" "$review_diff" "unstaged changes"
+
+    printf '\nuntracked files:\n'
+    if (( ${#untracked[@]} == 0 )); then
+        printf 'no untracked files\n'
+        return 0
+    fi
+    for rel in "${untracked[@]}"; do
+        if is_sensitive_path "$rel"; then
+            printf '%s: content withheld\n' "$rel"
+            continue
+        fi
+        printf '%s:\n' "$rel"
+        path_diff_to_file "$rel" 0 "$untracked_diff" || die "git diff failed for '$rel'"
+        if [[ -s "$untracked_diff" ]]; then
+            scan_secrets_file "$untracked_diff" "$rel"
+            redact_diff "$untracked_diff"
+        fi
+    done
+}
+
 main() {
     local context=0
     local list_only=false
@@ -662,6 +818,8 @@ main() {
     local force_hunks=false
     local force_paths=false
     local dry_run=false
+    local review=false
+    local staged_only=false
     local -a positional=()
 
     while (( $# > 0 )); do
@@ -695,6 +853,14 @@ main() {
                 dry_run=true
                 shift
                 ;;
+            -r|--review)
+                review=true
+                shift
+                ;;
+            --staged)
+                staged_only=true
+                shift
+                ;;
             -h|--help)
                 usage
                 exit 0
@@ -713,6 +879,19 @@ main() {
                 ;;
         esac
     done
+
+    [[ "$staged_only" == true && "$review" == true ]] || [[ "$staged_only" == false ]] || die "--staged requires --review"
+    if [[ "$review" == true ]]; then
+        (( ${#positional[@]} == 0 )) || die "--review takes no paths"
+        [[ "$dry_run" == false && "$list_only" == false && "$select_all" == false ]] || die "cannot combine --review with staging options"
+        [[ "$force_hunks" == false && "$force_paths" == false && "$context" == 0 ]] || die "cannot combine --review with staging options"
+
+        repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not a git repository"
+        repo_root=$(CDPATH= cd -P -- "$repo_root" && pwd -P) || die "cannot resolve repository root"
+        tmp_dir=$(mktemp -d) || die "cannot create temporary directory"
+        review_changes "$staged_only"
+        return 0
+    fi
 
     (( ${#positional[@]} > 0 )) || { usage >&2; die "missing path"; }
     [[ "$context" =~ ^[0-9]+$ ]] || die "context must be a non-negative integer"
