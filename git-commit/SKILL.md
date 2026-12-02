@@ -213,7 +213,7 @@ The quoted `'EOF'` stops the shell reading `$` in the text. A plain one-line mes
 - Keep secret-named files out of the index. The stager reports them explicitly; its `is_secret_file` is the source of truth for names.
 - Filenames are not enough. The stager reports high-confidence whole-file signatures from `CONTENT_SIGNATURES` and suspicious staged lines from `SECRET_RE`; it never prints the matched value. Treat both as the source of truth and never echo, quote, or ask for a value.
 - `--review` applies the same redaction to all inspected diffs and skips content for files with a secret name or content finding; raw diff and untracked-file reads are not part of this skill.
-- Users extend false-positive handling through `.secret-ignore` at the repo root; the stager's `secret_ignore_patterns` is the source of truth for its format.
+- Users extend false-positive handling through a repo-root `.secret-ignore`: one extended regular expression per line, matched against `path:line (label)`, with `#` comments. The stager's `secret_ignore_patterns` and `--help` are the source of truth for the format and examples.
 - Act on the report without reading the value. A secret in an added line stays unstaged with a loud warning. A secret already in history counts as leaked and needs rotation; committing its removal is fine. A placeholder such as `password: changeme` in a test commits fine.
 - A real secret overrides any staging instruction, including "commit what I staged".
 

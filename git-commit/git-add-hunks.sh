@@ -364,6 +364,21 @@ Examples:
   $PROG --review --staged           inspect only the index
   $PROG --all src/cart.js           all hunks, content only
   $PROG old.js new.js               stage a move
+
+Secret false positives:
+  Put .secret-ignore at the repository root (the directory printed by
+  'git rev-parse --show-toplevel'), not inside the skill folder. Write one
+  extended regular expression per line; blank lines and lines starting with
+  # are ignored. Patterns match the finding text 'path:line (label)'; use
+  ^ and $ to pin a finding. A trailing CR is tolerated.
+
+  Example .secret-ignore:
+      # Reviewed documentation DSN
+      ^docs/dsn\.md:[0-9]+ \(database credential URL\)$
+      ^tests/fixtures/aws\.txt:1 \(AWS access key\)$
+
+  It suppresses content findings only. It cannot suppress filename findings
+  such as .env or key.pem, and it does not disable line-level [REDACTED].
 EOF
 }
 
