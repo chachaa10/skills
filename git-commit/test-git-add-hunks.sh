@@ -1458,6 +1458,40 @@ test_secret_redaction() {
     assert_staged_has "$repo" "+API_KEY=supersecret123" "review staged: index untouched"
 }
 
+test_review_unknown_formats() {
+    local repo opaque_auth opaque_bearer opaque_pem
+    repo=$(new_repo)
+    printf 'visible context\n' > "$repo/app.conf"
+    commit_all "$repo"
+
+    opaque_auth='7f3a9c2e5b1d4f6082ad6e7c3b9f1428'
+    opaque_bearer='A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6'
+    opaque_pem='MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ'
+    printf 'visible context\nSERVICE_AUTH = %s\nAuthorization: Bearer %s\n%s\n' \
+        "$opaque_auth" "$opaque_bearer" "$opaque_pem" > "$repo/app.conf"
+
+    run_subject "$repo" --review
+    assert_rc 0 "review unknown: rc"
+    assert_out_lacks "$opaque_auth" "review unknown: assignment value absent"
+    assert_out_lacks "$opaque_bearer" "review unknown: bearer value absent"
+    assert_out_lacks "$opaque_pem" "review unknown: bare token absent"
+    assert_out_has "[REDACTED]" "review unknown: suspicious lines redacted"
+    assert_out_has "visible context" "review unknown: benign line kept"
+    assert_err_has "possible secret" "review unknown: warns without values"
+    assert_err_lacks "$opaque_auth" "review unknown: warning has no value"
+
+    printf 'visible context\nSERVICE_AUTH = %s\n' "$opaque_auth" > "$repo/staged.conf"
+    git -C "$repo" add -- staged.conf
+    run_subject "$repo" --review --staged
+    assert_rc 0 "review staged unknown: rc"
+    assert_out_lacks "$opaque_auth" "review staged unknown: value absent"
+    assert_out_has "[REDACTED]" "review staged unknown: line redacted"
+    assert_out_has "visible context" "review staged unknown: benign line kept"
+    assert_err_has "possible secret" "review staged unknown: warns without values"
+    assert_err_lacks "$opaque_auth" "review staged unknown: warning has no value"
+    assert_staged_has "$repo" "+SERVICE_AUTH = $opaque_auth" "review staged unknown: index untouched"
+}
+
 test_secret_ignore() {
     local repo
     repo=$(new_repo)
@@ -1628,6 +1662,7 @@ test_secret_files
 test_secret_content
 test_secret_ignore
 test_secret_redaction
+test_review_unknown_formats
 test_paths_mode
 test_hunks_mode
 test_cli

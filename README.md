@@ -13,7 +13,7 @@ A free-form agent commit is fast but unpredictable: it can sweep up unrelated fi
 | --- | --- |
 | Broad staging such as `git add -A` | Exact paths or individual hunks only |
 | Mixed concerns in one commit | One reason per commit |
-| Secret review left to chance | Secret-named files and high-confidence credential signatures are checked; diff output is redacted so values stay out of the model's context |
+| Secret review left to chance | Secret-named files and high-confidence credential signatures are checked; diff output is redacted, including opaque tokens, so values stay out of the model's context |
 | Unclear scope or message | `type(scope): description` by default; your message always wins |
 | Push timing is ambiguous | Pushes only when you explicitly say `push to main` |
 | You have to inspect the transcript to know what happened | Ends with a concise report of commits, guessed scopes, warnings, and push outcome |
@@ -49,7 +49,7 @@ Only the last form pushes. Anything less explicit stops at the commit.
 
 - Conventional Commits by default; a user-supplied message wins.
 - No bulk staging: `git add -A`, `git add .`, and `git commit -a` are excluded.
-- Change content is inspected through the stager's read-only `--review` mode; matching diff lines become `[REDACTED]` and secret-bearing files are withheld entirely.
+- Change content is inspected through the stager's read-only `--review` mode; matching diff lines and opaque values become `[REDACTED]` and secret-bearing files are withheld entirely.
 - Secret findings are reported with `path:line (label)` and never print the matched value.
 - A repo-root `.secret-ignore` can allowlist reviewed content findings; it cannot suppress name-based findings or line redaction. The stager's `--help` documents the format.
 

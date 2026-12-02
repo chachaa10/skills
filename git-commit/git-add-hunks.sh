@@ -5,7 +5,7 @@
 # Stages whole paths (content, mode, deletion, rename, binary, symlink) or
 # selected hunks of one file. Updates the index only; never writes the worktree.
 # Every run reports secret-named files and high-confidence content signatures
-# among the paths in scope; matched values are never printed.
+# among the paths in scope; matched values and opaque tokens are never printed.
 #
 # Requires: bash 4+, git.
 #
@@ -92,6 +92,51 @@ warn() {
     printf '%s: warning: %s\n' "$PROG" "$*" >&2
 }
 
+# Find lines holding an opaque value that no named signature covers: a long
+# random-looking token, or a shorter one next to a credential-ish assignment.
+# Only line numbers leave this function; the value is never printed.
+find_heuristic_secret_lines() {
+    awk '
+        function is_placeholder(value,    lower, i, run, prev, c) {
+            lower = tolower(value)
+            if (lower ~ /example|placeholder|dummy|fake|sample|your|changeme|xxxx|\$\{|\{\{|</) return 1
+            run = 0
+            prev = ""
+            for (i = 1; i <= length(lower); i++) {
+                c = substr(lower, i, 1)
+                if (c == prev) {
+                    run++
+                    if (run >= 8) return 1
+                } else {
+                    run = 1
+                    prev = c
+                }
+            }
+            return 0
+        }
+        function looks_secret(token, in_context,    lower) {
+            lower = tolower(token)
+            if (lower !~ /[a-z]/ || lower !~ /[0-9]/) return 0
+            if (is_placeholder(token)) return 0
+            return (length(token) >= 32 || (in_context && length(token) >= 12))
+        }
+        {
+            if ($0 ~ /^(diff |index |@@|--- |\+\+\+ |Binary files )/) next
+            lower_line = tolower($0)
+            in_context = (lower_line ~ /(auth|credential|token|secret|password|passwd|pwd|api[_-]?key|apikey|bearer|authorization)/ && lower_line ~ /[=:]/)
+            line = $0
+            gsub(/[^A-Za-z0-9_+\/=-]+/, " ", line)
+            n = split(line, tokens, " ")
+            for (i = 1; i <= n; i++) {
+                if (looks_secret(tokens[i], in_context)) {
+                    print NR
+                    break
+                }
+            }
+        }
+    ' "$1"
+}
+
 # Replace every matching line before any diff reaches stdout. Keep the diff
 # marker so additions and removals stay legible; drop the rest of the line.
 redact_diff() {
@@ -102,6 +147,9 @@ redact_diff() {
     while IFS= read -r n; do
         numbers+=("$n")
     done < <(grep -nEi -e "$REDACT_RE" "$file" | cut -d: -f1 || true)
+    while IFS= read -r n; do
+        numbers+=("$n")
+    done < <(find_heuristic_secret_lines "$file" || true)
 
     if (( ${#numbers[@]} == 0 )); then
         cat -- "$file"
@@ -334,7 +382,8 @@ Usage: $PROG [options] <path>...
 
 Stage paths whole, like git add, or selected hunks of one file.
 Diffs printed by this script are redacted: lines matching a credential
-signature are shown as '[REDACTED]', and secret-named files are never printed.
+signature or holding a long opaque value are shown as '[REDACTED]', and
+secret-named files are never printed.
 The --review mode applies the same filter to the whole working tree.
 
 Without hunk selectors, each path is staged whole, including content,
@@ -503,6 +552,8 @@ scan_secrets_file() {
 
     count=$(grep -cEi -e "$SECRET_RE" "$diff" || true)
     count=${count:-0}
+    heuristic=$(find_heuristic_secret_lines "$diff" | wc -l)
+    count=$((count + heuristic))
     if (( count > 0 )); then
         warn "possible secret in '$label' on $count line(s); values withheld"
     fi

@@ -37,6 +37,6 @@ This skill runs with the agent's permissions. Review the source before installin
 
 The stager checks every staged path for secret-like filenames and high-confidence content signatures. Findings are reported without values as `path:line (label)`; staging is not blocked, so the agent must leave a reported secret unstaged.
 
-Printed diffs are sanitized: lines matching `SECRET_RE` or a content signature become `[REDACTED]`, and files with a secret name or non-allowlisted content finding are withheld entirely. The skill documents `git-add-hunks.sh --review` as the only way to inspect changes, so raw diff and untracked-file contents do not enter the conversation.
+Printed diffs are sanitized: lines matching `SECRET_RE` or a content signature, or holding a long opaque token (including a credential-ish assignment), become `[REDACTED]`; files with a secret name or non-allowlisted content finding are withheld entirely. The skill documents `git-add-hunks.sh --review` as the only way to inspect changes, so raw diff and untracked-file contents do not enter the conversation.
 
 A repo-root `.secret-ignore` can suppress content findings by `path:line (label)`, including whole-file withholding for that finding. It cannot suppress name-based findings such as `.env` or `key.pem`, or the line-level redaction. The format and anchored examples are in the README's False positives section. If a credential is committed or pushed, rotate it first, then purge history.
