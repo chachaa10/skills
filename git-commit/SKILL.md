@@ -34,7 +34,7 @@ Stop, change nothing, and report when:
 
 ## Ground rules
 
-- **Exact paths.** Inspect and stage with `git-add-hunks.sh` in this skill's folder; its `--help` documents the modes. Use plain `git add` only when the stager refuses the path. Unstage with `git restore --staged <path>`.
+- **Exact paths.** Inspect and stage with `git-add-hunks.sh` in this skill's folder; its `--help` documents the modes. For a split inside one hunk, use `--list --lines <path>` to see redacted numbered patch lines, then `--lines <path> N[-M]...`; the numbers are patch-file positions and shift after each staging change. The stager refuses line mode on a path with a secret report. Use plain `git add` only when the stager refuses the path. Unstage with `git restore --staged <path>`.
 - **Redacted inspection.** Read change content only through `git-add-hunks.sh --review`, or `--review --staged` for the index. `git status`, `--stat`, and `git log` remain available for paths and metadata. Keep credential values out of the conversation: report labels and line numbers only.
 - **One reason per commit.** A subject needing "and" is two commits. Use bare messages; add attribution lines only when the user or repo history does.
 - **Ref moves through `git commit`**, except Amend and step 8. Keep out `git reset --hard`/`--soft`, `git clean`, `git checkout .`/`-- <file>`/`<branch>`, `git restore` other than `--staged`, `git stash`, `git rm` without `--cached`, `git mv`, `git rebase`, `git cherry-pick`, `git merge`, `git switch`, `git push`.
@@ -92,7 +92,7 @@ Check: every path from step 3 appears in exactly one planned commit or a stated 
 
 For each planned commit:
 
-1. Stage that piece with the stager; re-list after each commit, since hunk numbers shift.
+1. Stage that piece with the stager; re-list after each commit, since hunk or patch-line numbers shift.
 2. Read `git diff --staged --stat` and `git-add-hunks.sh --review --staged` (redacted). Unstage unrelated paths with `git restore --staged <path>`.
 3. Read the stager's `secret file check` and `secret content check` lines. Any finding on a staged path stops staging for that path; follow [`SECRETS.md`](references/SECRETS.md).
 4. Look only at root `package.json`, `Makefile`, and `pyproject.toml`. Run a defined typecheck, lint, or test when it takes under a minute; it reads the whole tree, so it is a rough signal, not proof this commit stands alone. Without one of those files, there is no repo check.
