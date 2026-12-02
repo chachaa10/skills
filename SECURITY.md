@@ -5,14 +5,14 @@
 Only the latest commit on `main` is supported. This project has no release branches or backports; update by reinstalling:
 
 ```bash
-npx skills add chachaa10/git-commit-skill --skill git-commit -g
+npx skills add chachaa10/skills --skill git-commit -g
 ```
 
 ## Reporting a vulnerability
 
 Please report privately through GitHub Security Advisories:
 
-<https://github.com/chachaa10/git-commit-skill/security/advisories/new>
+<https://github.com/chachaa10/skills/security/advisories/new>
 
 Include the affected file or commit, a minimal reproduction, the impact, and a suggested fix if you have one. Never paste a real credential into a report — redact the value and describe its shape instead.
 

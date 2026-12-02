@@ -12,8 +12,8 @@ Focused fixes, regression tests, documentation improvements, and new high-confid
 ## Development setup
 
 ```bash
-git clone https://github.com/chachaa10/git-commit-skill.git
-cd git-commit-skill
+git clone https://github.com/chachaa10/skills.git
+cd skills
 ./git-commit/test-git-add-hunks.sh
 ```
 

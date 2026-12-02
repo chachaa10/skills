@@ -2,8 +2,8 @@
 
 Turn a working tree into short, reviewable Conventional Commits — one reason per commit.
 
-[![skills.sh](https://skills.sh/b/chachaa10/git-commit-skill)](https://skills.sh/chachaa10/git-commit-skill)
-[![test](https://github.com/chachaa10/git-commit-skill/actions/workflows/test.yml/badge.svg)](https://github.com/chachaa10/git-commit-skill/actions/workflows/test.yml)
+[![skills.sh](https://skills.sh/b/chachaa10/skills)](https://skills.sh/chachaa10/skills)
+[![test](https://github.com/chachaa10/skills/actions/workflows/test.yml/badge.svg)](https://github.com/chachaa10/skills/actions/workflows/test.yml)
 
 ## Why use this instead of letting the agent decide?
 
@@ -26,10 +26,10 @@ Node.js 22.20+ is needed for the `npx skills` CLI.
 
 ```bash
 # current project
-npx skills add chachaa10/git-commit-skill --skill git-commit
+npx skills add chachaa10/skills --skill git-commit
 
 # every project
-npx skills add chachaa10/git-commit-skill --skill git-commit -g
+npx skills add chachaa10/skills --skill git-commit -g
 ```
 
 Works with agents that read `SKILL.md`, including Claude Code, Pi, Codex, Cursor, and GitHub Copilot.
