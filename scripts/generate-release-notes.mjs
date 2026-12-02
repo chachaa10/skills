@@ -31,7 +31,7 @@ const generator = new ConventionalChangelog()
   .commits(previousTag ? { from: previousTag, to: currentTag } : { to: currentTag })
   .readRepository()
   .context({ version })
-  .options({ releaseCount: 1 })
+  .options({ releaseCount: 1, outputUnreleased: false })
 
 let notes = ''
 for await (const section of generator.write()) {
