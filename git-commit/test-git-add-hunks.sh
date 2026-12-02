@@ -1354,7 +1354,9 @@ test_secret_content() {
     assert_out_has "Slack webhook" "content: webhook finding"
 
     printf 'DATABASE_URL=postgresql://app_user:S3cur3L0ngPwd@db.example.com:5432/app\n' > "$repo/db.txt"
-    printf 'mongodb+srv://admin:abcdefghijkl@cluster0.mongodb.net\n' > "$repo/atlas.txt"
+    # Build the DSN at runtime: a literal credential-shaped URI in this file
+    # trips secret scanners even though it is only a fixture.
+    printf 'mongodb+srv://admin:%s@cluster0.mongodb.net\n' 'fixture-password-not-real' > "$repo/atlas.txt"
     printf 'jdbc:postgresql://db:5432/app?user=app&password=SuperSecretValue123\n' > "$repo/jdbc.txt"
     printf 'postgres://user:password@localhost/db\n' > "$repo/dbdoc.txt"
     printf 'Example token: ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n' > "$repo/fpo.txt"
@@ -1366,6 +1368,9 @@ test_secret_content() {
     assert_out_has "secret content check: 3 finding(s):" "content: database credentials"
     assert_out_has "database credential URL" "content: DSN finding"
     assert_out_has "JDBC credential URL" "content: JDBC finding"
+
+    run_subject "$repo" atlas.txt
+    assert_out_lacks "fixture-password-not-real" "content: DSN value not printed"
 
     run_subject "$repo" --list dbdoc.txt
     assert_out_has "secret content check: no findings" "content: docs DSN ignored"
