@@ -20,7 +20,6 @@ cd git-commit-skill
 - Add a regression test in `git-commit/test-git-add-hunks.sh` for every behavior change.
 - New secret signatures must be provider-specific. Placeholder values such as `ghp_xxxx`, `your-token-here`, and docs-style DSNs must stay clean.
 - Never commit real credentials. Use obviously fake, mixed-character fixtures.
-- Do not add generated `.pi/tasks` artifacts or local editor files.
 
 ## Commits and pull requests
 
