@@ -26,6 +26,7 @@ For behavior changes or new signatures, open an issue first with the current out
 - Use Conventional Commits, for example `fix(git-commit): tighten DSN placeholder filter`.
 - Stage exact paths or hunks. Do not use `git add -A`, `git add .`, or `git commit -a`.
 - Run the full test suite before opening a pull request and report the result.
+- Release notes are generated from Conventional Commits when a `v*` tag is pushed. Keep commit types accurate.
 
 Security issues follow the private reporting process in [SECURITY.md](SECURITY.md), not a public issue.
 
