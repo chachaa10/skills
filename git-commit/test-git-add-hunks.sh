@@ -119,11 +119,11 @@ assert_err_lacks() {
 }
 
 staged() {
-    git -C "$1" diff --no-ext-diff --no-textconv --staged
+    git -c color.ui=false -C "$1" diff --no-ext-diff --no-textconv --staged
 }
 
 unstaged() {
-    git -C "$1" diff --no-ext-diff --no-textconv
+    git -c color.ui=false -C "$1" diff --no-ext-diff --no-textconv
 }
 
 assert_staged_has() {
