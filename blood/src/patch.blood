@@ -1,0 +1,316 @@
+/// Unified-patch parsing, stable content IDs, and hunk/line selection.
+namespace bach
+
+/// A selector resolved from user input.
+pub enum Selector {
+    All
+    StableId(str)
+    Position(u64)
+    Range(u64, u64)
+}
+
+/// Splits patch text into lines, dropping the trailing empty element.
+pub fn patch_lines(text: str) -> Vec<str> {
+    if text.len() == 0u64 { return [] }
+    let body: str = if text.ends_with("\n") { text[0..text.len() - 1u64].clone() } else { text.clone() }
+    let out: Vec<str> = []
+    for line in body.split("\n") { out.push(line.clone()) }
+    out
+}
+
+/// Lowercase hex of the first `n` bytes of `data`.
+pub fn hex_prefix(data: [u8], n: u64) -> str {
+    let hex: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+    let len: u64 = if n < data.len { n } else { data.len }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len * 2u64)
+    for i in 0..len {
+        out.push_byte(hex[data[i].to_u64() >> 4u64])
+        out.push_byte(hex[data[i].to_u64() & 15u64])
+    }
+    out.to_str() ?? ""
+}
+
+/// Stable 8-character SHA-256 prefix of one patch line.
+pub fn line_id(line: str) -> str {
+    let h: std.crypto.Sha256 = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(line))
+    hex_prefix(h.finish(), 4u64)
+}
+
+/// True for lines that are `+`/`-` patch body lines.
+pub fn is_change(line: str) -> bool {
+    if !line.starts_with("+") && !line.starts_with("-") { return false }
+    !line.starts_with("+++ ") && !line.starts_with("--- ")
+}
+
+fn line_kind(line: str) -> LineKind {
+    if line.starts_with("@@") { return .Meta }
+    if line.starts_with("+") && !line.starts_with("+++ ") { return .Added }
+    if line.starts_with("-") && !line.starts_with("--- ") { return .Deleted }
+    if line.starts_with(" ") { return .Context }
+    .Meta
+}
+
+/// Assigns 1-based positions, stable IDs (with `#N` duplicate suffixes), and kinds.
+pub fn annotate(lines: Vec<str>) -> Vec<PatchLine> {
+    let seen: std.Map<str, u64> = std.Map.new<str, u64>()
+    let out: Vec<PatchLine> = []
+    let pos: u64 = 0u64
+    for line in lines {
+        pos += 1u64
+        let id: str = if is_change(line) {
+            let base: str = line_id(line.clone())
+            let count: u64 = (seen.get(base.clone()) ?? 0u64) + 1u64
+            seen.insert(base.clone(), count)
+            if count == 1u64 { base } else { "${base}#${count}" }
+        } else {
+            ""
+        }
+        out.push(PatchLine { pos, id, kind: line_kind(line.clone()), text: line.clone() })
+    }
+    out
+}
+
+/// Number of `@@` headers in `lines`.
+pub fn hunk_count(lines: [str]) -> u64 {
+    let n: u64 = 0u64
+    for line in lines {
+        if line.starts_with("@@") { n += 1u64 }
+    }
+    n
+}
+
+/// True if `s` looks like a stable line ID: 8 hex chars with optional `#N`.
+pub fn is_line_id(s: str) -> bool {
+    if s.len() < 8u64 { return false }
+    let head: str = s[0..8u64]
+    for b in std.bytes.of_str(head) {
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    if s.len() == 8u64 { return true }
+    let tail: str = s[8..s.len()]
+    if tail.len() < 2u64 || !tail.starts_with("#") { return false }
+    let _ = std.num.parse_u64(tail[1..tail.len()]) ?? return false
+    true
+}
+
+/// Parses `all`, `N`, `N-M`, or a stable line ID.
+pub fn parse_selector(s: str) -> Selector fails { Fault } {
+    if s == "all" { return .All }
+    if is_line_id(s) { return .StableId(s.clone()) }
+    let dash: Option<u64> = try { .Some(s.find("-")?) } catch { _ => .None }
+    match dash {
+        .Some(i) => {
+            let a: u64 = std.num.parse_u64(s[0..i]) ?? fail Fault.BadSelector { reason: "invalid selector '${s}'" }
+            let b: u64 = std.num.parse_u64(s[i + 1u64..s.len()]) ?? fail Fault.BadSelector { reason: "invalid selector '${s}'" }
+            if a < 1u64 || b < a { fail Fault.BadSelector { reason: "invalid range '${s}'" } }
+            .Range(a, b)
+        },
+        .None => {
+            let n: u64 = std.num.parse_u64(s) ?? fail Fault.BadSelector { reason: "invalid selector '${s}'" }
+            if n < 1u64 { fail Fault.BadSelector { reason: "selector must be >= 1" } }
+            .Position(n)
+        },
+    }
+}
+
+fn expand_range(sel: Selector, max: u64, mut out: Vec<u64>, mut seen: std.Set<u64>) fails { Fault } {
+    match sel {
+        .All => {
+            for n in 1u64..=max { out.push(n) }
+        },
+        .Position(n) => {
+            if n > max { fail Fault.BadSelector { reason: "selector ${n} is out of range (1-${max})" } }
+            if seen.insert(n) { out.push(n) }
+        },
+        .Range(a, b) => {
+            if b > max { fail Fault.BadSelector { reason: "range ${a}-${b} is out of range (1-${max})" } }
+            for n in a..=b {
+                if seen.insert(n) { out.push(n) }
+            }
+        },
+        .StableId(_) => {},
+    }
+}
+
+/// Resolves hunk selectors (`N`, `N-M`, `all`) to 1-based hunk numbers.
+pub fn resolve_hunks(lines: [str], selectors: [str]) -> Vec<u64> fails { Fault } {
+    let max: u64 = hunk_count(lines)
+    if max == 0u64 { fail Fault.NoChanges { path: "" } }
+    let out: Vec<u64> = []
+    let seen: std.Set<u64> = std.Set.new<u64>()
+    for raw in selectors {
+        expand_range(parse_selector(raw.clone())?, max, mut out, mut seen)?
+    }
+    out
+}
+
+/// Resolves line selectors (stable IDs or 1-based patch positions/ranges) to positions.
+pub fn resolve_lines(annotated: [PatchLine], selectors: [str]) -> Vec<u64> fails { Fault } {
+    let max: u64 = annotated.len
+    let out: Vec<u64> = []
+    let seen: std.Set<u64> = std.Set.new<u64>()
+    for raw in selectors {
+        match parse_selector(raw.clone())? {
+            .StableId(id) => {
+                let found: bool = false
+                for l in annotated {
+                    if l.id == id && seen.insert(l.pos) {
+                        out.push(l.pos)
+                        found = true
+                    }
+                }
+                if !found { fail Fault.BadSelector { reason: "line id '${id}' is not in the current diff; run diff --lines" } }
+            },
+            other => expand_range(other, max, mut out, mut seen)?,
+        }
+    }
+    out
+}
+
+fn is_meta(line: str) -> bool {
+    line.starts_with("diff --git ")
+        || line.starts_with("index ")
+        || line.starts_with("new file mode ")
+        || line.starts_with("deleted file mode ")
+        || line.starts_with("--- ")
+        || line.starts_with("+++ ")
+        || line.starts_with("\\ No newline")
+}
+
+/// Rebuilds patch text from selected lines, preserving headers and `\ No newline` markers.
+pub fn slice_lines(lines: [PatchLine], wanted: std.Set<u64>, keep_mode: bool) -> str {
+    let ends: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < lines.len {
+        if lines[i].text.starts_with("@@") {
+            let end: u64 = lines.len + 1u64
+            let j: u64 = i + 1u64
+            while j < lines.len {
+                if lines[j].text.starts_with("@@") {
+                    end = lines[j].pos
+                    break
+                }
+                j += 1u64
+            }
+            ends.push(end)
+        }
+        i += 1u64
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let hunk_seen: bool = false
+    let hunk_open: bool = false
+    let hi: u64 = 0u64
+    for l in lines {
+        if l.text.starts_with("@@") {
+            hunk_seen = true
+            hunk_open = has_wanted(wanted, l.pos, ends[hi])
+            hi += 1u64
+            if hunk_open {
+                out.push_str(l.text.clone())
+                out.push_byte('\n')
+            }
+            continue
+        }
+        if !hunk_seen {
+            if !keep_mode && (l.text.starts_with("old mode ") || l.text.starts_with("new mode ")) {
+                continue
+            }
+            if is_meta(l.text) {
+                out.push_str(l.text.clone())
+                out.push_byte('\n')
+            }
+            continue
+        }
+        if !hunk_open { continue }
+        if wanted.contains(l.pos) || l.text.starts_with("\\ No newline") {
+            out.push_str(l.text.clone())
+            out.push_byte('\n')
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Maps 1-based hunk numbers to the set of patch-line positions they cover.
+pub fn hunk_positions(lines: [PatchLine], hunks: [u64]) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < lines.len {
+        if lines[i].text.starts_with("@@") {
+            let end: u64 = lines.len + 1u64
+            let j: u64 = i + 1u64
+            while j < lines.len {
+                if lines[j].text.starts_with("@@") {
+                    end = lines[j].pos
+                    break
+                }
+                j += 1u64
+            }
+            ends.push(end)
+        }
+        i += 1u64
+    }
+    let out: Vec<u64> = []
+    let num: u64 = 0u64
+    let hi: u64 = 0u64
+    for l in lines {
+        if l.text.starts_with("@@") {
+            num += 1u64
+            let wanted_hunk: bool = false
+            for x in hunks { if x == num { wanted_hunk = true } }
+            if wanted_hunk {
+                for p in l.pos..ends[hi] { out.push(p) }
+            }
+            hi += 1u64
+        }
+    }
+    out
+}
+
+fn has_wanted(wanted: std.Set<u64>, start: u64, end: u64) -> bool {
+    for p in start..end {
+        if wanted.contains(p) { return true }
+    }
+    false
+}
+
+/// True if `patch` contains at least one changed line inside a hunk.
+pub fn has_change(patch: str) -> bool {
+    let lines: Vec<str> = patch_lines(patch.clone())
+    let in_hunk: bool = false
+    for line in lines {
+        if line.starts_with("@@") { in_hunk = true; continue }
+        if in_hunk && is_change(line) { return true }
+    }
+    false
+}
+
+/// Human-readable numbered patch lines with stable IDs.
+pub fn format_lines(rel: str, annotated: [PatchLine]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("file: ${rel}\n")
+    out.push_str("lines: ${annotated.len}\n")
+    for l in annotated {
+        let pos: str = std.text.show(l.pos)
+        let pad: str = if l.pos < 10u64 { "  " } else if l.pos < 100u64 { " " } else { "" }
+        out.push_str("${pad}${pos}  ${l.id}  ${l.text}\n")
+    }
+    out.to_str() ?? ""
+}
+
+/// Human-readable hunk listing.
+pub fn format_hunks(rel: str, lines: [str]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("file: ${rel}\n")
+    out.push_str("hunks: ${hunk_count(lines)}\n")
+    let n: u64 = 0u64
+    for line in lines {
+        if line.starts_with("@@") {
+            n += 1u64
+            out.push_str("hunk ${n}: ${line}\n")
+        } else if n > 0u64 {
+            out.push_str("  ${line}\n")
+        }
+    }
+    out.to_str() ?? ""
+}

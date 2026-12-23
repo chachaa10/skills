@@ -1,0 +1,56 @@
+/// Tests for stable line IDs, selector parsing and patch slicing.
+namespace bach_tests
+
+const SAMPLE: str = "diff --git a/f.txt b/f.txt\nindex 1111111..2222222 100644\n--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-one\n+ONE\n@@ -3 +3 @@\n-three\n+THREE\n"
+
+fn sample_lines() -> Vec<str> {
+    bach.patch_lines(SAMPLE)
+}
+
+test "line ids are stable and deduplicated" {
+    let lines: Vec<str> = sample_lines()
+    let annotated: Vec<bach.PatchLine> = bach.annotate(lines)
+    assert annotated.len() == 10u64
+    assert annotated[0].pos == 1u64
+    assert annotated[0].id == ""
+    assert annotated[5].id == bach.line_id("-one")
+    assert bach.line_id("-one").len() == 8u64
+    let dup: Vec<bach.PatchLine> = bach.annotate(["+x", "+x", "+x"])
+    assert dup[1].id == "${dup[0].id}#2"
+    assert dup[2].id == "${dup[0].id}#3"
+}
+
+test "selector parsing covers ids, positions and ranges" {
+    try { assert bach.parse_selector("all")? is .All } catch { _ => assert false }
+    try { assert bach.parse_selector("c2748917")? is .StableId("c2748917") } catch { _ => assert false }
+    try { assert bach.parse_selector("c2748917#2")? is .StableId("c2748917#2") } catch { _ => assert false }
+    try { assert bach.parse_selector("7")? is .Position(7u64) } catch { _ => assert false }
+    try { assert bach.parse_selector("3-5")? is .Range(3u64, 5u64) } catch { _ => assert false }
+}
+
+test "line selection keeps only selected hunks" {
+    let annotated: Vec<bach.PatchLine> = bach.annotate(sample_lines())
+    let ids: Vec<str> = [bach.line_id("-one"), bach.line_id("+ONE")]
+    let positions: Vec<u64> = bach.resolve_lines(annotated.view_of(), ids.view_of())?
+    assert positions.len() == 2u64
+    let wanted: std.Set<u64> = std.Set.new<u64>()
+    for p in positions { let _ = wanted.insert(p) }
+    let selected: str = bach.slice_lines(annotated.view_of(), wanted, false)
+    assert selected.contains("@@ -1 +1 @@")
+    assert selected.contains("-one")
+    assert selected.contains("+ONE")
+    assert !selected.contains("THREE")
+    assert bach.has_change(selected)
+}
+
+test "hunk selection maps hunk numbers to patch positions" {
+    let annotated: Vec<bach.PatchLine> = bach.annotate(sample_lines())
+    let hunks: Vec<u64> = bach.resolve_hunks(sample_lines().view_of(), ["2"])?
+    assert hunks.len() == 1u64
+    let positions: Vec<u64> = bach.hunk_positions(annotated.view_of(), hunks.view_of())
+    let wanted: std.Set<u64> = std.Set.new<u64>()
+    for p in positions { let _ = wanted.insert(p) }
+    let selected: str = bach.slice_lines(annotated.view_of(), wanted, false)
+    assert selected.contains("@@ -3 +3 @@")
+    assert !selected.contains("-one")
+}

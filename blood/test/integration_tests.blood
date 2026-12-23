@@ -1,0 +1,235 @@
+/// End-to-end tests verifying bach's own index/object writer against real git.
+namespace bach_tests
+
+priv fn git_ok(dir: str, words: Vec<str>) -> std.sys.Output
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, dir)
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "user.email=test@example.com")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "user.name=Test")
+    for w in words { std.sys.arg(mut cmd, w) }
+    let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+    if out.status is std.sys.Exit.Code { code } && code != 0u8 {
+        std.sys.Stdio.eprintln("git ${words} failed: ${out.stderr}")
+    }
+    assert out.status is std.sys.Exit.Code { code } && code == 0u8
+    out
+}
+
+priv fn write(dir: str, name: str, text: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("${dir}/${name}", std.bytes.of_str(text))?
+}
+
+priv fn open(dir: str) -> (git.Repo, git.index.Index, git.object.Store, git.ObjectFormat)
+    needs { std.sys.Fs } fails { bach.Fault } {
+    let repo: git.Repo = try {
+        git.discover(dir)?
+    } catch {
+        _ => fail bach.Fault.NotARepo { path: dir.clone() }
+    }
+    let fmt: git.ObjectFormat = try {
+        repo.object_format()?
+    } catch {
+        _ => fail bach.Fault.UnsupportedIndex { detail: "object format" }
+    }
+    let ix: git.index.Index = try {
+        git.index.read_with(repo.git_dir, git.index.Options.all_with_oids())?
+    } catch {
+        _ => fail bach.Fault.UnsupportedIndex { detail: "index" }
+    }
+    let store: git.object.Store = try {
+        git.object.Store.open(repo)?
+    } catch {
+        _ => fail bach.Fault.Io { detail: "object store" }
+    }
+    (repo, ix, store, fmt)
+}
+
+test "staging stable-ID lines produces a git-compatible index" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
+        let dir: str = std.os.temp_dir("/tmp", "bach_test")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        git_ok(dir, ["init", "-q"])?
+        write(dir, "f.txt", "one\ntwo\nthree\nfour\nfive\n")?
+        git_ok(dir, ["add", "f.txt"])?
+        git_ok(dir, ["commit", "-qm", "init"])?
+        write(dir, "f.txt", "ONE\ntwo\nTHREE\nfour\nfive\n")?
+        let (repo, ix, store, fmt): (git.Repo, git.index.Index, git.object.Store, git.ObjectFormat) = open(dir)?
+        let entries: Vec<bach.FileEntry> = bach.snapshot(repo, ix.clone(), mut store, .Worktree, "f.txt")?
+        let found: Option<bach.FileEntry> = bach.find_entry(entries.view_of(), "f.txt")
+        let entry: bach.FileEntry = match found {
+            .Some(e) => e,
+            .None => assert false,
+        }
+        let annotated: Vec<bach.PatchLine> = bach.annotate(bach.patch_lines(entry.patch.clone()))
+        let ids: Vec<str> = [bach.line_id("-one"), bach.line_id("+ONE")]
+        let wanted: Vec<u64> = bach.resolve_lines(annotated.view_of(), ids.view_of())?
+        let set: std.Set<u64> = std.Set.new<u64>()
+        for p in wanted { let _ = set.insert(p) }
+        let selected: str = bach.slice_lines(annotated.view_of(), set, false)
+        let req: bach.AddRequest = bach.AddRequest {
+            mode: .Lines, path: "f.txt", selectors: ids, paths: [], allow_excluded: false,
+        }
+        let plans: Vec<bach.StagePlan> = bach.plan_add(repo, ix.clone(), mut store, req)?
+        assert plans.len() == 1u64
+        assert plans[0].patch == selected
+        let _: git.Oid = bach.apply_plans(repo, ix, mut store, plans.view_of(), fmt)?
+        let cached: str = git_ok(dir, ["diff", "--cached"])?.stdout
+        assert cached.contains("+ONE")
+        assert cached.contains("-one")
+        assert !cached.contains("THREE")
+        let fsck: std.sys.Output = git_ok(dir, ["fsck", "--no-progress"])?
+        assert fsck.stdout.len() == 0u64
+    }
+}
+
+test "split-index repos use git plumbing fallback" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
+        let dir: str = std.os.temp_dir("/tmp", "bach_test")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        git_ok(dir, ["init", "-q"])?
+        write(dir, "a.txt", "one\ntwo\n")?
+        git_ok(dir, ["add", "."])?
+        git_ok(dir, ["commit", "-qm", "init"])?
+        git_ok(dir, ["update-index", "--split-index"])?
+        let repo: git.Repo = try { git.discover(dir)? } catch { _ => assert false }
+        let fmt: git.ObjectFormat = try { repo.object_format()? } catch { _ => assert false }
+        assert bach.needs_fallback(repo.index_path(), fmt)?
+        write(dir, "a.txt", "ONE\ntwo\n")?
+        let req: bach.AddRequest = bach.AddRequest {
+            mode: .Lines, path: "a.txt",
+            selectors: [bach.line_id("-one"), bach.line_id("+ONE")],
+            paths: [], allow_excluded: false,
+        }
+        let plans: Vec<bach.StagePlan> = bach.fb_add(repo, req, false)?
+        assert plans.len() == 1u64
+        let cached: str = git_ok(dir, ["diff", "--cached"])?.stdout
+        assert cached.contains("+ONE")
+        let fsck: std.sys.Output = git_ok(dir, ["fsck", "--no-progress"])?
+        assert fsck.stdout.len() == 0u64
+    }
+}
+
+test "staging preserves v3 extended flags and v4 prefix compression" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
+        let dir: str = std.os.temp_dir("/tmp", "bach_test")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        git_ok(dir, ["init", "-q"])?
+        write(dir, "a.txt", "one\n")?
+        write(dir, "b.txt", "two\n")?
+        git_ok(dir, ["add", "."])?
+        git_ok(dir, ["commit", "-qm", "init"])?
+        git_ok(dir, ["update-index", "--index-version", "4"])?
+        write(dir, "a.txt", "ONE\n")?
+        let (repo, ix, store, fmt): (git.Repo, git.index.Index, git.object.Store, git.ObjectFormat) = open(dir)?
+        let req: bach.AddRequest = bach.AddRequest {
+            mode: .Paths, path: "", selectors: [], paths: ["a.txt"], allow_excluded: false,
+        }
+        let plans: Vec<bach.StagePlan> = bach.plan_add(repo, ix.clone(), mut store, req)?
+        let _: git.Oid = bach.apply_plans(repo, ix, mut store, plans.view_of(), fmt)?
+        let cached: str = git_ok(dir, ["diff", "--cached"])?.stdout
+        assert cached.contains("+ONE")
+        let ver: str = git_ok(dir, ["ls-files", "--debug"])?.stdout
+        assert ver.contains("a.txt")
+        git_ok(dir, ["fsck", "--no-progress"])?
+
+        git_ok(dir, ["update-index", "--index-version", "3"])?
+        git_ok(dir, ["update-index", "--skip-worktree", "b.txt"])?
+        write(dir, "a.txt", "TWO\n")?
+        let (r3, i3, s3, f3): (git.Repo, git.index.Index, git.object.Store, git.ObjectFormat) = open(dir)?
+        let req3: bach.AddRequest = bach.AddRequest {
+            mode: .Paths, path: "", selectors: [], paths: ["a.txt"], allow_excluded: false,
+        }
+        let plans3: Vec<bach.StagePlan> = bach.plan_add(r3, i3.clone(), mut s3, req3)?
+        let _: git.Oid = bach.apply_plans(r3, i3, mut s3, plans3.view_of(), f3)?
+        let tags: str = git_ok(dir, ["ls-files", "-v"])?.stdout
+        assert tags.contains("S b.txt")
+        let _: std.sys.Output = git_ok(dir, ["fsck", "--no-progress"])?
+    }
+}
+
+test "ignored paths are refused unless --allow-excluded" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
+        let dir: str = std.os.temp_dir("/tmp", "bach_test")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        git_ok(dir, ["init", "-q"])?
+        write(dir, ".gitignore", "*.log\n")?
+        write(dir, "debug.log", "noise\n")?
+        git_ok(dir, ["add", ".gitignore"])?
+        git_ok(dir, ["commit", "-qm", "init"])?
+        let (repo, ix, store, _fmt): (git.Repo, git.index.Index, git.object.Store, git.ObjectFormat) = open(dir)?
+        let req: bach.AddRequest = bach.AddRequest {
+            mode: .Paths, path: "", selectors: [], paths: ["debug.log"], allow_excluded: false,
+        }
+        let reason: str = try {
+            let _: Vec<bach.StagePlan> = bach.plan_add(repo, ix.clone(), mut store, req)?
+            ""
+        } catch {
+            f => bach.Fault.message(f)
+        }
+        assert reason.contains("ignored by .gitignore")
+        let req2: bach.AddRequest = bach.AddRequest {
+            mode: .Paths, path: "", selectors: [], paths: ["debug.log"], allow_excluded: true,
+        }
+        let plans: Vec<bach.StagePlan> = bach.plan_add(repo, ix, mut store, req2)?
+        assert plans.len() == 1u64
+    }
+}
+
+test "staging lines leaves other files' unstaged changes visible" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
+        let dir: str = std.os.temp_dir("/tmp", "bach_test")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        git_ok(dir, ["init", "-q"])?
+        write(dir, "a.txt", "one\ntwo\n")?
+        write(dir, "b.txt", "initial\n")?
+        git_ok(dir, ["add", "."])?
+        git_ok(dir, ["commit", "-qm", "init"])?
+        write(dir, "a.txt", "ONE\ntwo\n")?
+        write(dir, "b.txt", "changed\n")?
+        let (repo, ix, store, fmt): (git.Repo, git.index.Index, git.object.Store, git.ObjectFormat) = open(dir)?
+        let req: bach.AddRequest = bach.AddRequest {
+            mode: .Lines, path: "a.txt",
+            selectors: [bach.line_id("-one"), bach.line_id("+ONE")],
+            paths: [], allow_excluded: false,
+        }
+        let plans: Vec<bach.StagePlan> = bach.plan_add(repo, ix.clone(), mut store, req)?
+        let _: git.Oid = bach.apply_plans(repo, ix, mut store, plans.view_of(), fmt)?
+        let status: str = git_ok(dir, ["status", "--porcelain"])?.stdout
+        assert status.contains("M  a.txt")
+        assert status.contains(" M b.txt")
+        let unstaged: str = git_ok(dir, ["diff"])?.stdout
+        assert unstaged.contains("changed")
+    }
+}
+
+test "staging whole paths handles untracked files and deletions" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
+        let dir: str = std.os.temp_dir("/tmp", "bach_test")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        git_ok(dir, ["init", "-q"])?
+        write(dir, "keep.txt", "hello\n")?
+        write(dir, "gone.txt", "bye\n")?
+        git_ok(dir, ["add", "."])?
+        git_ok(dir, ["commit", "-qm", "init"])?
+        let _ = std.sys.Fs.remove("${dir}/gone.txt")?
+        write(dir, "new.txt", "brand new\n")?
+        let (repo, ix, store, fmt): (git.Repo, git.index.Index, git.object.Store, git.ObjectFormat) = open(dir)?
+        let req: bach.AddRequest = bach.AddRequest {
+            mode: .Paths, path: "", selectors: [], paths: ["new.txt", "gone.txt"],
+            allow_excluded: false,
+        }
+        let plans: Vec<bach.StagePlan> = bach.plan_add(repo, ix.clone(), mut store, req)?
+        assert plans.len() == 2u64
+        let _: git.Oid = bach.apply_plans(repo, ix, mut store, plans.view_of(), fmt)?
+        let status: str = git_ok(dir, ["status", "--porcelain"])?.stdout
+        assert status.contains("A  new.txt")
+        assert status.contains("D  gone.txt")
+        let fsck: std.sys.Output = git_ok(dir, ["fsck", "--no-progress"])?
+        assert fsck.stdout.len() == 0u64
+    }
+}

@@ -1,0 +1,169 @@
+/// Domain types shared by the diff, selector, staging and output layers.
+namespace bach
+
+/// Which two Git snapshots a diff compares.
+@derive(Copy, Eq, Show)
+pub enum Scope {
+    Worktree
+    Staged
+    Head
+}
+
+/// Classification of one changed path.
+@derive(Copy, Eq, Show)
+pub enum ChangeKind {
+    Added
+    Deleted
+    Modified
+    TypeChanged
+    ModeChanged
+    Binary
+    Symlink
+}
+
+@derive(Copy, Eq, Show)
+pub enum LineKind { Context, Added, Deleted, Meta }
+
+/// One line of a unified patch, with its 1-based patch position and stable content ID.
+pub struct PatchLine {
+    pub pos: u64
+    pub id: str
+    pub kind: LineKind
+    pub text: str
+}
+
+/// One hunk of a per-file unified patch.
+pub struct Hunk {
+    pub number: u64
+    pub header: str
+    pub lines: Vec<PatchLine>
+}
+
+/// One changed path between the two snapshots.
+pub struct FileEntry {
+    pub path: str
+    pub kind: ChangeKind
+    pub old_mode: u32
+    pub new_mode: u32
+    pub is_binary: bool
+    pub added: u64
+    pub deleted: u64
+    pub patch: str
+}
+
+/// A whole snapshot of changes for one scope.
+pub struct DiffSnapshot {
+    pub scope: Scope
+    pub entries: Vec<FileEntry>
+    pub truncated: bool
+}
+
+/// How `add` interprets its selectors.
+@derive(Copy, Eq, Show)
+pub enum StageMode { Paths, Hunks, Lines }
+
+/// Output encoding for CLI results.
+@derive(Copy, Eq, Show)
+pub enum OutFormat { Compact, Json, Patch, Stat }
+
+/// One path/hunk/line staging plan, produced before any mutation.
+pub struct StagePlan {
+    pub path: str
+    pub mode: StageMode
+    pub base_oid: Option<git.Oid>
+    pub result_oid: Option<git.Oid>
+    pub patch: str
+    pub warnings: Vec<str>
+    pub exclusions: Vec<str>
+}
+
+/// Typed refusals; every one maps to a short exit status and message.
+pub enum Fault {
+    NotARepo { path: str }
+    UnsupportedIndex { detail: str }
+    BadPath { path: str, reason: str }
+    BadSelector { reason: str }
+    NoChanges { path: str }
+    PatchDoesNotApply { path: str }
+    BaseChanged { path: str }
+    Conflicts { path: str }
+    Io { detail: str }
+    Usage { detail: str }
+}
+
+pub fn Fault.message(move f: Fault) -> str {
+    match f {
+        .NotARepo { path } => "not a git repository: ${path}",
+        .UnsupportedIndex { detail } => "unsupported git index: ${detail}",
+        .BadPath { path, reason } => "${path}: ${reason}",
+        .BadSelector { reason } => reason,
+        .NoChanges { path } => "no unstaged changes in '${path}'",
+        .PatchDoesNotApply { path } => "selected patch does not apply cleanly to '${path}'",
+        .BaseChanged { path } => "index changed while staging '${path}'; re-run add",
+        .Conflicts { path } => "'${path}' has unresolved conflicts; resolve them first",
+        .Io { detail } => detail,
+        .Usage { detail } => detail,
+    }
+}
+
+pub fn Fault.exit_code(f: Fault) -> u8 {
+    match f {
+        .Usage { .. } => 2u8,
+        .BadPath { .. } => 2u8,
+        .BadSelector { .. } => 2u8,
+        _ => 1u8,
+    }
+}
+
+/// Default path exclusions, applied to discovered changes unless explicitly named.
+pub fn default_exclusions() -> Vec<str> {
+    [
+        "dist/"
+        "build/"
+        "out/"
+        ".next/"
+        "__pycache__/"
+        "node_modules/"
+        "target/"
+        ".pi/tasks/"
+        ".DS_Store"
+        "Thumbs.db"
+        ".idea/"
+        ".vscode/"
+        ".env"
+        ".npmrc"
+        ".netrc"
+    ]
+}
+
+/// Returns the default exclusion matching `path`, or `.None`.
+pub fn default_exclusion(path: str) -> Option<str> {
+    for rule in default_exclusions() {
+        if rule.ends_with("/") {
+            if path.starts_with(rule) || path == rule[0..rule.len() - 1u64] { return .Some(rule.clone()) }
+        } else if rule.starts_with("*.") {
+            if path.ends_with(rule[1..rule.len()]) { return .Some(rule.clone()) }
+        } else if path == rule {
+            return .Some(rule.clone())
+        }
+    }
+    if path.starts_with(".env.") && !is_env_template(path) { return .Some(".env.*") }
+    if path.ends_with(".pyc") || path.ends_with(".swp") { return .Some("generated/editor") }
+    if path.ends_with(".pem") || path.ends_with(".key") || path.ends_with(".p12")
+        || path == "id_rsa" || path == "id_ed25519" || path == "credentials.json" {
+        return .Some("credentials")
+    }
+    .None
+}
+
+fn is_env_template(path: str) -> bool {
+    path.ends_with(".example") || path.ends_with(".sample")
+        || path.ends_with(".template") || path.ends_with(".schema")
+}
+
+/// Returns true for a line that is an added or deleted patch body line (not `+++`/`---`).
+pub fn is_changed_line(line: str) -> bool {
+    if !line.starts_with("+") && !line.starts_with("-") { return false }
+    if line.starts_with("+++ ") || line.starts_with("--- ") { return false }
+    true
+}
