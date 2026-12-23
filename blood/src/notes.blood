@@ -1,0 +1,133 @@
+/// Conventional Commits release notes generator using `pkg/git` (no Node or npm).
+namespace bach
+
+/// One section of generated release notes.
+priv struct Section {
+    title: str
+    lines: Vec<str>
+}
+
+fn section_for(t: str) -> Option<str> {
+    if t == "feat" || t == "feature" { return .Some("Features") }
+    if t == "fix" { return .Some("Bug Fixes") }
+    if t == "perf" { return .Some("Performance Improvements") }
+    if t == "revert" { return .Some("Reverts") }
+    if t == "refactor" { return .Some("Code Refactoring") }
+    if t == "docs" { return .Some("Documentation") }
+    if t == "test" { return .Some("Tests") }
+    if t == "build" { return .Some("Build System") }
+    if t == "ci" { return .Some("Continuous Integration") }
+    if t == "style" { return .Some("Styles") }
+    .None
+}
+
+fn parse_conventional(summary: str) -> Option<(str, str, str)> {
+    let colon: Option<u64> = try { .Some(summary.find(": ")?) } catch { _ => .None }
+    match colon {
+        .None => .None,
+        .Some(i) => {
+            let head: str = summary[0..i].clone()
+            let desc: str = summary[i + 2u64..summary.len()].clone()
+            let paren: Option<u64> = try { .Some(head.find("(")?) } catch { _ => .None }
+            match paren {
+                .Some(p) => {
+                    if !head.ends_with(")") { return .None }
+                    let t: str = head[0..p].clone()
+                    let scope: str = head[p + 1u64..head.len() - 1u64].clone()
+                    .Some((t.clone(), scope.clone(), desc.clone()))
+                },
+                .None => .Some((head, "", desc)),
+            }
+        },
+    }
+}
+
+/// Formats release notes for `tag` since `previous`, using Conventional Commit summaries.
+pub fn release_notes(
+    repo: git.Repo,
+    mut store: git.object.Store,
+    tag: str,
+    previous: Option<str>,
+) -> str needs { std.sys.Fs } fails { Fault } {
+    let version: str = if tag.starts_with("v") { tag[1..tag.len()].clone() } else { tag.clone() }
+    let head_spec: str = "${tag}^{commit}"
+    let head: git.Oid = try {
+        git.rev.rev_parse(repo, mut store, head_spec)?
+    } catch {
+        _ => fail Fault.Usage { detail: "cannot resolve tag '${tag}'" }
+    }
+    let walk: git.rev.Walk = git.rev.Walk.new(git.rev.WalkOptions.default())
+    let walk: git.rev.Walk = walk
+    walk.push(head)
+    match previous {
+        .Some(prev) => {
+            let base: git.Oid = try {
+                git.rev.rev_parse(repo, mut store, "${prev}^{commit}")?
+            } catch {
+                _ => fail Fault.Usage { detail: "cannot resolve previous tag '${prev}'" }
+            }
+            walk.hide(base)
+        },
+        .None => (),
+    }
+    let entries: Vec<git.rev.Entry> = try {
+        walk.walk(mut store)?
+    } catch {
+        _ => fail Fault.Io { detail: "cannot walk commits" }
+    }
+    let sections: Vec<Section> = [
+        Section { title: "Features", lines: [] }
+        Section { title: "Bug Fixes", lines: [] }
+        Section { title: "Performance Improvements", lines: [] }
+        Section { title: "Reverts", lines: [] }
+        Section { title: "Code Refactoring", lines: [] }
+        Section { title: "Documentation", lines: [] }
+        Section { title: "Tests", lines: [] }
+        Section { title: "Build System", lines: [] }
+        Section { title: "Continuous Integration", lines: [] }
+        Section { title: "Styles", lines: [] }
+    ]
+    for e in entries {
+        let parsed: Option<(str, str, str)> = parse_conventional(e.commit.summary.clone())
+        match parsed {
+            .Some((t, scope, desc)) => {
+                let title: Option<str> = section_for(t.clone())
+                match title {
+                    .Some(name) => {
+                        let body: str = if scope.len() == 0u64 {
+                            desc.clone()
+                        } else {
+                            let prefix: str = "${t}(${scope}): "
+                            if desc.starts_with(prefix) {
+                                desc[prefix.len()..desc.len()].clone()
+                            } else {
+                                desc.clone()
+                            }
+                        }
+                        let line: str = if scope.len() == 0u64 {
+                            "* ${body}"
+                        } else {
+                            "* **${scope}:** ${body}"
+                        }
+                        for s in mut sections {
+                            if s.title == name { s.lines.push(line.clone()) }
+                        }
+                    },
+                    .None => (),
+                }
+            },
+            .None => (),
+        }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("## ${version}\n")
+    let any: bool = false
+    for s in sections {
+        if s.lines.len() == 0u64 { continue }
+        any = true
+        out.push_str("\n### ${s.title}\n\n")
+        for line in s.lines { out.push_str("${line}\n") }
+    }
+    if !any { out.push_str("\nNo conventional commit changes.\n") }
+    out.to_str() ?? ""
+}

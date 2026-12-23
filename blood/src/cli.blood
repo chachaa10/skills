@@ -1,0 +1,265 @@
+/// CLI schema, output encoding and command execution.
+namespace bach
+
+/// Machine-readable representation of one changed line.
+@derive(std.Json)
+pub struct JsonLine {
+    pub pos: u64
+    pub id: str
+    pub text: str
+}
+
+/// Machine-readable representation of one changed file.
+@derive(std.Json)
+pub struct JsonFile {
+    pub path: str
+    pub kind: str
+    pub added: u64
+    pub deleted: u64
+    pub binary: bool
+    pub lines: Vec<JsonLine>
+}
+
+/// Machine-readable representation of one staging plan.
+@derive(std.Json)
+pub struct JsonPlan {
+    pub path: str
+    pub mode: str
+    pub base_oid: str
+    pub result_oid: str
+    pub patch: str
+    pub warnings: Vec<str>
+}
+
+/// Machine-readable command result.
+@derive(std.Json)
+pub struct JsonResult {
+    pub op: str
+    pub dry_run: bool
+    pub files: Vec<JsonFile>
+    pub plans: Vec<JsonPlan>
+    pub warnings: Vec<str>
+}
+
+@derive(cli.Command)
+pub enum Command {
+    /// Inspect changes without modifying anything.
+    @cli.Command(help: "Inspect changes without modifying anything")
+    Diff {
+        @cli.Command(last_wins: true, default: "worktree", value_name: "SCOPE", help: "worktree, staged or head")
+        scope: str
+        @cli.Command(last_wins: true, default: "compact", value_name: "FORMAT", help: "compact, json, patch, stat or lines")
+        format: str
+        @cli.Command(value_name: "PATH", help: "Restrict to paths")
+        path: Vec<str>
+        @cli.Command(help: "Show numbered patch lines with stable IDs")
+        lines: bool
+    }
+    /// Stage exact paths, hunks or stable-ID lines.
+    @cli.Command(help: "Stage exact paths, hunks or stable-ID lines")
+    Add {
+        @cli.Command(positional: true, value_name: "ARG", help: "Paths, or <path> followed by selectors")
+        args: Vec<str>
+        @cli.Command(help: "Treat every argument as a whole path")
+        paths: bool
+        @cli.Command(help: "Stage selected hunks of one file (default selector: all)")
+        hunks: bool
+        @cli.Command(help: "Stage selected stable-ID patch lines of one file")
+        lines: bool
+        @cli.Command(help: "Print the staging plan; change nothing")
+        dry_run: bool
+        @cli.Command(help: "Validate selectors and patches; change nothing")
+        check: bool
+        @cli.Command(help: "Include default-excluded paths")
+        allow_excluded: bool
+        @cli.Command(last_wins: true, default: "compact", value_name: "FORMAT", help: "compact, json or patch")
+        format: str
+        @cli.Command(help: "List hunks of the first path instead of staging")
+        list: bool
+    }
+    /// Read-only status and diff survey for an agent.
+    @cli.Command(help: "Read-only status and diff survey")
+    Review {
+        @cli.Command(help: "Show only the staged (index) diff")
+        staged: bool
+        @cli.Command(last_wins: true, default: "compact", value_name: "FORMAT", help: "compact or json")
+        format: str
+    }
+    /// Check one proposed commit subject.
+    @cli.Command(help: "Check one proposed commit subject")
+    CheckMessage {
+        @cli.Command(positional: true, value_name: "SUBJECT", help: "Subject to check")
+        subject: str
+    }
+    /// Generate Conventional Commits release notes from tags.
+    @cli.Command(help: "Generate Conventional Commits release notes from tags")
+    ReleaseNotes {
+        @cli.Command(last_wins: true, value_name: "TAG", help: "Current tag, e.g. v1.2.3")
+        tag: Option<str>
+        @cli.Command(last_wins: true, value_name: "TAG", help: "Previous tag")
+        previous: Option<str>
+    }
+    @cli.Command(help: "Show this help")
+    Help
+}
+
+/// The binary's help text.
+pub fn help_text() -> str {
+    std.text.join([
+        "Usage: bach <command> [options]",
+        "",
+        "Commands:",
+        "  diff      Inspect worktree, staged, or HEAD changes (compact|json|patch|stat|lines)",
+        "  add       Stage exact paths, hunks, or stable-ID lines (--dry-run, --check)",
+        "  review    Read-only status + unified diff survey",
+        "  check-message  Validate a Conventional Commit subject",
+        "  release-notes  Generate Conventional Commits release notes from tags",
+        "  help      Show this help",
+        "",
+        "Agentic workflow:",
+        "  1. bach diff --format lines --path FILE   # get stable line IDs",
+        "  2. bach add --lines FILE ID... --dry-run   # inspect exact patch",
+        "  3. bach add --lines FILE ID...             # atomic index update",
+        "",
+        "Stable IDs are the first 8 hex chars of sha256(patch line), with #N for duplicates.",
+        "They stay valid after other lines or hunks are staged.",
+        "",
+    ], "\n")
+}
+
+/// Converts a `Scope` name to a typed scope.
+pub fn parse_scope(s: str) -> Scope fails { Fault } {
+    if s == "worktree" { return .Worktree }
+    if s == "staged" { return .Staged }
+    if s == "head" { return .Head }
+    fail Fault.Usage { detail: "unknown scope '${s}'; use worktree, staged or head" }
+}
+
+fn kind_name(k: ChangeKind) -> str {
+    match k {
+        .Added => "added",
+        .Deleted => "deleted",
+        .Modified => "modified",
+        .TypeChanged => "type-changed",
+        .ModeChanged => "mode-changed",
+        .Binary => "binary",
+        .Symlink => "symlink",
+    }
+}
+
+fn oid_text(o: Option<git.Oid>) -> str {
+    match o {
+        .Some(id) => id.to_hex(),
+        .None => "",
+    }
+}
+
+fn mode_name(m: StageMode) -> str {
+    match m {
+        .Paths => "paths",
+        .Hunks => "hunks",
+        .Lines => "lines",
+    }
+}
+
+/// Encodes a snapshot as compact text, patch, stat, numbered lines, or JSON.
+pub fn render_diff(
+    entries: [FileEntry],
+    scope: Scope,
+    format: str,
+    prefix: str,
+) -> str fails { Fault } {
+    if format == "compact" { return render_compact(entries) }
+    if format == "stat" { return render_stat(entries) }
+    if format == "patch" { return render_patch(entries) }
+    if format == "lines" || format == "hunks" {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        for e in entries {
+            let lines: Vec<str> = patch_lines(e.patch.clone())
+            if format == "hunks" {
+                out.push_str(format_hunks(e.path.clone(), lines.view_of()))
+            } else {
+                out.push_str(format_lines(e.path.clone(), annotate(lines)))
+            }
+        }
+        return out.to_str() ?? ""
+    }
+    if format != "json" {
+        fail Fault.Usage { detail: "unknown format '${format}'; use compact, json, patch, stat or lines" }
+    }
+    let files: Vec<JsonFile> = []
+    for e in entries {
+        let lines: Vec<JsonLine> = []
+        if !e.is_binary {
+            let annotated: Vec<PatchLine> = annotate(patch_lines(e.patch.clone()))
+            for l in annotated {
+                if l.kind is .Meta { continue }
+                lines.push(JsonLine { pos: l.pos, id: l.id.clone(), text: l.text.clone() })
+            }
+        }
+        let name: str = if prefix.len() == 0u64 { e.path.clone() } else { "${prefix}/${e.path}" }
+        files.push(JsonFile {
+            path: name,
+            kind: kind_name(e.kind),
+            added: e.added,
+            deleted: e.deleted,
+            binary: e.is_binary,
+            lines,
+        })
+    }
+    let res: JsonResult = JsonResult { op: "diff".clone(), dry_run: true, files, plans: [], warnings: [] }
+    "${std.json.encode(res)}\n"
+}
+
+/// Encodes staging plans for dry-run, check, or commit.
+pub fn render_plans(plans: [StagePlan], dry_run: bool, format: str) -> str fails { Fault } {
+    if format == "compact" || format == "patch" {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        for p in plans {
+            let verb: str = if dry_run { "would stage" } else { "staged" }
+            out.push_str("${verb} ${mode_name(p.mode)}: ${p.path}\n")
+            for w in p.warnings { out.push_str("warning: ${w}\n") }
+            if format == "patch" || dry_run { out.push_str(p.patch.clone()) }
+        }
+        return out.to_str() ?? ""
+    }
+    if format != "json" {
+        fail Fault.Usage { detail: "unknown format '${format}'; use compact, json or patch" }
+    }
+    let jplans: Vec<JsonPlan> = []
+    let warns: Vec<str> = []
+    for p in plans {
+        for w in p.warnings { warns.push(w.clone()) }
+        jplans.push(JsonPlan {
+            path: p.path.clone(),
+            mode: mode_name(p.mode),
+            base_oid: oid_text(p.base_oid),
+            result_oid: oid_text(p.result_oid),
+            patch: p.patch.clone(),
+            warnings: p.warnings.clone(),
+        })
+    }
+    let res: JsonResult = JsonResult { op: "add".clone(), dry_run, files: [], plans: jplans, warnings: warns }
+    "${std.json.encode(res)}\n"
+}
+
+/// Checks a proposed commit subject: non-empty, <=72 chars, no 'and'.
+pub fn check_subject(subject: str) -> str fails { Fault } {
+    let trimmed: str = subject.trim()
+    if trimmed.len() == 0u64 { fail Fault.Usage { detail: "subject is empty" } }
+    if contains_word_and(trimmed) {
+        fail Fault.Usage { detail: "subject contains 'and'; split into one reason per commit" }
+    }
+    if trimmed.len() > 72u64 {
+        fail Fault.Usage { detail: "subject exceeds 72 characters; shorten or split" }
+    }
+    "subject ok\n"
+}
+
+fn contains_word_and(s: str) -> bool {
+    let lower: str = s.lower()
+    if lower == "and" || lower.starts_with("and ") || lower.ends_with(" and") || lower.contains(" and ") {
+        return true
+    }
+    false
+}

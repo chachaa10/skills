@@ -5,9 +5,9 @@ description: Commit work as Conventional Commits, one reason per commit. Use for
 
 # Git commit
 
-Stage exact paths and append commits; leave the worktree and existing history untouched. Report at the end; ask only at a stop condition.
+Stage exact paths, hunks or stable-ID patch lines with `bin/bach` (a native Blood binary in this skill's folder), then append commits; leave the worktree and existing history untouched. Report at the end; ask only at a stop condition.
 
-Node.js 24.12+ is required to run `bin/git-add-hunks.js` in this skill's folder. Users need no install or build step.
+The binary is self-contained; users need no build step or extra runtime. It reads Git repositories directly through Blood's `pkg/git` and writes loose objects and `.git/index` (v2/v3/v4, preserving optional extensions) under `index.lock` — no `git` subprocesses for staging or diffing on normal repositories. Split-index and sparse-directory repositories use Git plumbing transparently while keeping the same commands and selectors.
 
 ## Branches
 
@@ -33,7 +33,7 @@ Leave these out of every commit and name them in the report; never ask whether t
 - Local editor and OS files: `.DS_Store`, `Thumbs.db`, `*.swp`, `.idea/`, `.vscode/`.
 - Credential files: `.env`, `.env.*` (except `.example`, `.sample`, `.template`, `.schema`), `*.pem`, `*.key`, `*.p12`, `id_rsa`, `id_ed25519`, `credentials.json`, `.npmrc`, `.netrc`.
 
-These are path exclusions for normal commits, not a scan. If the user names a path explicitly, the user's selection wins.
+`bin/bach` enforces these path exclusions by default (pass `--allow-excluded` only when the user explicitly names an excluded path). They are path exclusions for normal commits, not a scan. If the user names a path explicitly, the user's selection wins.
 
 ## Stop conditions
 
@@ -47,8 +47,14 @@ Stop, change nothing, and report when:
 
 ## Ground rules
 
-- **Exact paths.** Inspect and stage with `bin/git-add-hunks.js` in this skill's folder; its `--help` documents the modes. For a split inside one hunk, use `bin/git-add-hunks.js --list --lines <path>` to see numbered patch lines with stable IDs, then `bin/git-add-hunks.js --lines <path> <ID>...`; IDs are hashes of changed lines and stay valid after other lines are staged, so no re-listing is needed between commits. Numeric `N[-M]` positions still work and shift after each staging change. Use plain `git add` only when the stager refuses the path. Unstage with `git restore --staged <path>`.
-- **Plain inspection.** Read change content through `bin/git-add-hunks.js --review`, or `bin/git-add-hunks.js --review --staged` for the index. `git status`, `--stat`, and `git log` remain available for paths and metadata.
+- **Exact paths, hunks or lines.** Inspect and stage with `bin/bach` in this skill's folder; run `bin/bach help` for the full command list.
+  - Survey: `bin/bach review` (status + unified diffs of worktree changes), `bin/bach review --staged` (index only). Both accept `--format json`.
+  - Whole paths: `bin/bach add --paths <path>...` (content, mode, deletion, rename, binary, symlink).
+  - Hunks: `bin/bach add --list <file>` to list hunks, then `bin/bach add --hunks <file> 1 3` (or `all`, `N-M`).
+  - Stable-ID lines: `bin/bach diff --format lines --path <file>` prints numbered patch lines with 8-character IDs (SHA-256 of the changed line, `#N` for duplicates). Stage with `bin/bach add --lines <file> ID...`. IDs stay valid across commits and other staging changes, so no re-listing is needed between commits; numeric `N[-M]` positions refer to the current zero-context patch and shift after staging.
+  - `bin/bach add --dry-run` (or `--check`) computes the exact patch and resulting blob OID without touching the index. Prefer a dry-run before an unexpected partial staging.
+  - Use plain `git add` only when `bin/bach` refuses a path (for example a default-excluded or `.gitignore`-ignored path you deliberately want to force). Unstage with `git restore --staged <path>`.
+- **Plain inspection.** Read change content through `bin/bach review` / `bin/bach diff`. `git status`, `--stat`, and `git log` remain available for paths and metadata.
 - **One reason per commit.** A subject needing "and" is two commits. Use bare messages; add attribution lines only when the user or repo history does.
 - **Ref moves through `git commit`**, except Amend and step 8. Keep out `git reset --hard`/`--soft`, `git clean`, `git checkout .`/`-- <file>`/`<branch>`, `git restore` other than `--staged`, `git stash`, `git rm` without `--cached`, `git mv`, `git rebase`, `git cherry-pick`, `git merge`, `git switch`, `git push`.
 - **Keep hooks, signing, and config as they are.** No `git config`, `--no-gpg-sign`, or `--no-verify`.
@@ -72,7 +78,7 @@ Check: you can state the scopes and ticket style seen in those subjects, and you
 
 ### 3. Survey the changes
 
-Run `git status --short --untracked-files=all` and `bin/git-add-hunks.js --review`. The status command gives the exact path list; the review gives diffs for the index, the worktree, and untracked files. Record binary paths; their contents stay out. Apply the default exclusions to the path list.
+Run `git status --short --untracked-files=all` and `bin/bach review`. The status command gives the exact path list; the review gives status, index/worktree patches, and untracked files. Record binary paths; their contents stay out. Apply the default exclusions to the path list.
 
 For a large change, compare `git diff --stat` with `git diff -w --stat`: a file that changes only without `-w` is whitespace or line-ending churn.
 
@@ -83,7 +89,7 @@ Check: for every non-excluded path in the status command's output, you can state
 The user can narrow the first commit by naming files or saying "commit what I staged".
 
 - Staged: the index is the first commit; add nothing.
-- Named: stage exactly those files and unstage the rest.
+- Named: stage exactly those files with `bin/bach add --paths ...` and unstage the rest.
 - Neither: if the index is empty there is nothing to unstage; otherwise unstage everything with `git reset`, so each reason can be staged alone.
 
 The user's selection wins over the one-reason rule and the default exclusions; commit it as one commit. On an unborn branch, if `git reset` complains, unstage file by file with `git rm --cached <path>`; files stay on disk.
@@ -107,14 +113,14 @@ Check: every path from step 3 appears in exactly one planned commit or a stated 
 
 For each planned commit:
 
-1. Stage that piece with the stager; stable line IDs remain valid between commits, while hunk and numeric patch-line numbers shift.
-2. Read `git diff --staged --stat` and `bin/git-add-hunks.js --review --staged`. Unstage unrelated paths with `git restore --staged <path>`.
+1. Stage that piece with `bin/bach add` (explicit `--paths`, `--hunks`, or `--lines`). Stable line IDs remain valid between commits, while hunk and numeric patch-line numbers shift.
+2. Read `git diff --staged --stat` and `bin/bach review --staged`. Unstage unrelated paths with `git restore --staged <path>`.
 3. Look only at root `package.json`, `Makefile`, and `pyproject.toml`. Run a defined typecheck, lint, or test when it takes under a minute; it reads the whole tree, so it is a rough signal, not proof this commit stands alone. Without one of those files, there is no repo check.
-4. Check the subject with `bin/git-add-hunks.js --check-message '<subject>'`. On failure, split the commit or shorten the subject and re-check.
+4. Check the subject with `bin/bach check-message '<subject>'`. On failure, split the commit or shorten the subject and re-check.
 5. Commit with a safe message from [`MESSAGE.md`](references/MESSAGE.md).
 6. A hook failure has its own path: [`RECOVERY.md`](references/RECOVERY.md).
 
-Check: the staged diff holds exactly its planned paths, and the message passes `--check-message` and follows `MESSAGE.md`.
+Check: the staged diff holds exactly its planned paths, and the message passes `check-message` and follows `MESSAGE.md`.
 
 ### 7. Verify
 

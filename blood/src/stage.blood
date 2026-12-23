@@ -1,0 +1,286 @@
+/// Agentic-first `git add --patch`: plan, check and atomically apply exact staging.
+namespace bach
+
+/// What `add` was asked to stage.
+pub struct AddRequest {
+    pub mode: StageMode
+    pub path: str
+    pub selectors: Vec<str>
+    pub paths: Vec<str>
+    pub allow_excluded: bool
+}
+
+/// Computes a staging plan without touching the index or object database.
+pub fn plan_add(
+    repo: git.Repo,
+    ix: git.index.Index,
+    mut store: git.object.Store,
+    req: AddRequest,
+) -> Vec<StagePlan> needs { std.sys.Fs } fails { Fault } {
+    let plans: Vec<StagePlan> = []
+    match req.mode {
+        .Paths => {
+            if req.paths.len() == 0u64 { fail Fault.Usage { detail: "missing path" } }
+            for input in req.paths {
+                let rel: str = resolve_path(repo, input.clone(), ix.clone(), true, req.allow_excluded)?
+                let excl: Option<str> = if req.allow_excluded { .None } else { default_exclusion(rel.clone()) }
+                if excl is .Some(_) {
+                    fail Fault.BadPath { path: rel.clone(), reason: "excluded by default; pass --allow-excluded" }
+                }
+                let found: Option<FileEntry> = find_entry(snapshot(repo, ix.clone(), mut store, .Worktree, rel.clone())?, rel.clone())
+                let entry: FileEntry = match found {
+                    .Some(e) => e,
+                    .None => {
+                        if req.allow_excluded && stat_of(std.path.join_in(std.path.host_flavor(), repo.root, rel.clone())) is .Some(_) {
+                            untracked_entry(repo, rel.clone())?
+                        } else {
+                            fail Fault.NoChanges { path: rel.clone() }
+                        }
+                    },
+                }
+                let base_oid: Option<git.Oid> = index_oid(ix.clone(), rel.clone())
+                let fmt: git.ObjectFormat = try {
+                    repo.object_format()?
+                } catch {
+                    _ => fail Fault.Io { detail: "cannot read object format" }
+                }
+                let result_oid: Option<git.Oid> = if entry.new_mode == 0u32 {
+                    .None
+                } else {
+                    let data: Vec<u8> = read_worktree(repo.root, rel.clone())?
+                    .Some(git.Oid.hash_object(fmt, .Blob, data.view_of()))
+                }
+                let warnings: Vec<str> = []
+                if entry.is_binary { warnings.push("binary file staged whole") }
+                if entry.kind is .ModeChanged { warnings.push("mode change staged whole") }
+                plans.push(StagePlan {
+                    path: rel.clone(),
+                    mode: .Paths,
+                    base_oid,
+                    result_oid,
+                    patch: entry.patch.clone(),
+                    warnings,
+                    exclusions: [],
+                })
+            }
+        },
+        .Hunks | .Lines => {
+            let rel: str = resolve_path(repo, req.path.clone(), ix.clone(), false, req.allow_excluded)?
+            let abs: str = std.path.join_in(std.path.host_flavor(), repo.root, rel.clone())
+            let st: std.sys.Stat = try {
+                std.sys.Fs.lstat(abs)?
+            } catch {
+                _ => fail Fault.NoChanges { path: rel.clone() }
+            }
+            if st.kind is std.sys.FileKind.Symlink {
+                fail Fault.BadPath { path: rel.clone(), reason: "symlink; stage it whole with --paths" }
+            }
+            let found: Option<FileEntry> = find_entry(snapshot(repo, ix.clone(), mut store, .Worktree, rel.clone())?, rel.clone())
+            let entry: FileEntry = match found {
+                .Some(e) => e,
+                .None => fail Fault.NoChanges { path: rel.clone() },
+            }
+            if entry.new_mode == 0u32 {
+                fail Fault.BadPath { path: rel.clone(), reason: "deleted file; stage it whole with --paths" }
+            }
+            if entry.is_binary {
+                fail Fault.BadPath { path: rel.clone(), reason: "binary file; stage it whole with --paths" }
+            }
+            let lines: Vec<str> = patch_lines(entry.patch.clone())
+            if hunk_count(lines.view_of()) == 0u64 {
+                fail Fault.NoChanges { path: rel.clone() }
+            }
+            let annotated: Vec<PatchLine> = annotate(lines)
+            let base_oid: Option<git.Oid> = index_oid(ix.clone(), rel.clone())
+            let base_data: Vec<u8> = load_index_blob(mut store, base_oid)?
+            let raw_sel: Vec<str> = if req.selectors.len() == 0u64 { ["all"] } else { req.selectors.clone() }
+            let wanted: Vec<u64> = match req.mode {
+                .Hunks => hunk_positions(annotated.view_of(), resolve_hunks(lines.view_of(), raw_sel)?),
+                _ => resolve_lines(annotated.view_of(), raw_sel)?,
+            }
+            let set: std.Set<u64> = std.Set.new<u64>()
+            for pos in wanted { let _ = set.insert(pos) }
+            let selected: str = slice_lines(annotated.view_of(), set, false)
+            if !has_change(selected.clone()) {
+                fail Fault.BadSelector { reason: "no changed lines selected" }
+            }
+            let applied: Vec<u8> = try {
+                diff.apply_unified(base_data.view_of(), std.bytes.of_str(selected.clone()))?.into_vec()
+            } catch {
+                _ => fail Fault.PatchDoesNotApply { path: rel.clone() }
+            }
+            let fmt: git.ObjectFormat = try {
+                repo.object_format()?
+            } catch {
+                _ => fail Fault.Io { detail: "cannot read object format" }
+            }
+            let result_oid: git.Oid = git.Oid.hash_object(fmt, .Blob, applied.view_of())
+            let warnings: Vec<str> = []
+            if entry.kind is .ModeChanged {
+                warnings.push("mode change is left unstaged; stage it separately with --paths")
+            }
+            if base_oid is .None {
+                warnings.push("untracked file: one hunk covers every added line")
+            }
+            plans.push(StagePlan {
+                path: rel.clone(),
+                mode: req.mode,
+                base_oid,
+                result_oid: .Some(result_oid),
+                patch: selected,
+                warnings,
+                exclusions: [],
+            })
+        },
+    }
+    plans
+}
+
+fn lines_of(annotated: [PatchLine]) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in annotated { out.push(l.text.clone()) }
+    out
+}
+
+fn load_index_blob(mut store: git.object.Store, oid: Option<git.Oid>) -> Vec<u8> needs { std.sys.Fs } fails { Fault } {
+    match oid {
+        .None => [],
+        .Some(id) => {
+            try {
+                store.read_blob(id.clone())?
+            } catch {
+                _ => fail Fault.Io { detail: "cannot read index blob" }
+            }
+        },
+    }
+}
+
+/// Converts the index into mutable entries, preserving the exact stat cache of untouched paths.
+fn mutable_index(ix: git.index.Index) -> Vec<MutableEntry> {
+    let out: Vec<MutableEntry> = []
+    for i in 0..ix.len() {
+        let e: git.index.Entry = ix.entry(i) ?? continue
+        if e.stage != 0u8 { continue }
+        let path: str = std.text.from_utf8_lossy(e.path(ix))
+        let oid: git.Oid = ix.entry_oid(i) ?? continue
+        out.push(MutableEntry {
+            path,
+            mode: e.mode,
+            oid,
+            mtime_s: e.mtime_s,
+            mtime_ns: ix.entry_mtime_ns(i) ?? 0u32,
+            size: e.size,
+            flags: e.flags & 0x8000u16,
+            extended: e.extended,
+            stage: 0u8,
+        })
+    }
+    out
+}
+
+fn stat_fields(repo: git.Repo, path: str, mode: u32) -> (u32, u32, u32) needs { std.sys.Fs } {
+    if mode == 0o120000u32 { return (0u32, 0u32, 0u32) }
+    let abs: str = std.path.join_in(std.path.host_flavor(), repo.root, path)
+    match stat_of(abs) {
+        .Some(s) => (
+            (s.modified.ns / 1_000_000_000i64).to_u64().to_u32(),
+            (s.modified.ns % 1_000_000_000i64).to_u64().to_u32(),
+            s.len.to_u32(),
+        ),
+        .None => (0u32, 0u32, 0u32),
+    }
+}
+
+/// Atomically writes blobs and the updated index under `index.lock`.
+pub fn apply_plans(
+    repo: git.Repo,
+    ix: git.index.Index,
+    mut store: git.object.Store,
+    plans: [StagePlan],
+    fmt: git.ObjectFormat,
+) -> git.Oid needs { std.sys.Fs } fails { Fault } {
+    let header: IndexHeader = inspect_index(repo.index_path(), fmt)?
+    let lock: str = std.path.join_in(std.path.host_flavor(), repo.git_dir, "index.lock")
+    let idx_oid: git.Oid = try {
+        std.sys.Fs.with_lock(lock, std.os.FlockMode.ExclusiveNonBlocking, || -> git.Oid {
+            apply_locked(repo, ix.clone(), mut store, header.clone(), plans)?
+        })?
+    } catch {
+        _ => fail Fault.Io { detail: "cannot lock git index; index.lock is busy" }
+    }
+    let _ = try { std.sys.Fs.remove(lock)? } catch { _ => () }
+    idx_oid
+}
+
+fn apply_locked(
+    repo: git.Repo,
+    ix: git.index.Index,
+    mut store: git.object.Store,
+    header: IndexHeader,
+    plans: [StagePlan],
+) -> git.Oid needs { std.sys.Fs } fails { Fault } {
+    let entries: Vec<MutableEntry> = mutable_index(ix.clone())
+    for plan in plans {
+        let current_oid: Option<git.Oid> = index_oid(ix.clone(), plan.path.clone())
+        if current_oid != plan.base_oid {
+            fail Fault.BaseChanged { path: plan.path.clone() }
+        }
+        if plan.result_oid is .Some(new_oid) {
+            let patch_data: Vec<u8> = if plan.mode is .Paths {
+                read_worktree(repo.root, plan.path.clone())?
+            } else {
+                let base: Vec<u8> = load_index_blob(mut store, current_oid)?
+                try {
+                    diff.apply_unified(base.view_of(), std.bytes.of_str(plan.patch.clone()))?.into_vec()
+                } catch {
+                    _ => fail Fault.PatchDoesNotApply { path: plan.path.clone() }
+                }
+            }
+            let written: git.Oid = write_blob(repo, patch_data.view_of())?
+            if written != new_oid {
+                fail Fault.BaseChanged { path: plan.path.clone() }
+            }
+            let abs: str = std.path.join_in(std.path.host_flavor(), repo.root, plan.path.clone())
+            let mode: u32 = match stat_of(abs) {
+                .Some(s) => git_mode(s) ?? 0o100644u32,
+                .None => 0o100644u32,
+            }
+            let (mtime_s, mtime_ns, size): (u32, u32, u32) = if plan.mode is .Paths {
+                stat_fields(repo, plan.path.clone(), mode)
+            } else {
+                (0u32, 0u32, 0u32)
+            }
+            let replaced: bool = false
+            for e in mut entries {
+                if e.path == plan.path {
+                    e.oid = new_oid.clone()
+                    e.mode = mode
+                    e.mtime_s = mtime_s
+                    e.mtime_ns = mtime_ns
+                    e.size = size
+                    replaced = true
+                }
+            }
+            if !replaced {
+                entries.push(MutableEntry {
+                    path: plan.path.clone(),
+                    mode,
+                    oid: new_oid.clone(),
+                    mtime_s,
+                    mtime_ns,
+                    size,
+                    flags: 0u16,
+                    extended: 0u16,
+                    stage: 0u8,
+                })
+            }
+        } else {
+            let kept: Vec<MutableEntry> = []
+            for e in mut entries {
+                if e.path != plan.path { kept.push(e.clone()) }
+            }
+            entries = kept
+        }
+    }
+    write_index(repo, header, entries)?
+}

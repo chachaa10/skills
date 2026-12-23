@@ -1,0 +1,227 @@
+/// Read-only snapshot diffs built on `pkg/git` and `pkg/diff`.
+namespace bach
+
+/// Reads HEAD's tree OID, or `.None` on an unborn branch.
+pub fn head_tree(repo: git.Repo, mut store: git.object.Store) -> Option<git.Oid> needs { std.sys.Fs } fails { Fault } {
+    let oid: Option<git.Oid> = try {
+        git.refs.resolve_head(repo)?
+    } catch {
+        _ => .None
+    }
+    match oid {
+        .None => .None,
+        .Some(id) => {
+            let commit: git.object.Commit = try {
+                store.read_commit(id.clone())?
+            } catch {
+                _ => return .None
+            }
+            .Some(commit.tree)
+        },
+    }
+}
+
+/// Status entries for the repository (including untracked files).
+pub fn status_entries(repo: git.Repo) -> Vec<git.status.Entry> needs { std.sys.Fs } fails { Fault } {
+    try {
+        git.status.status(repo, git.status.Options.default())?
+    } catch {
+        _ => fail Fault.Io { detail: "status failed: " }
+    }
+}
+
+/// File-mode classification for `git.diff.FileDiff`.
+fn kind_of(fd: git.diff.FileDiff, is_binary: bool) -> ChangeKind {
+    if is_binary { return .Binary }
+    if fd.old_mode == 0u32 { return .Added }
+    if fd.new_mode == 0u32 { return .Deleted }
+    if (fd.old_mode & 0xF000u32) != (fd.new_mode & 0xF000u32) { return .TypeChanged }
+    if fd.old_mode != fd.new_mode { return .ModeChanged }
+    .Modified
+}
+
+fn load_blob(mut store: git.object.Store, oid: Option<git.Oid>) -> Vec<u8> needs { std.sys.Fs } fails { Fault } {
+    match oid {
+        .None => [],
+        .Some(id) => {
+            try {
+                store.read_blob(id.clone())?
+            } catch {
+                _ => fail Fault.Io { detail: "cannot read blob: " }
+            }
+        },
+    }
+}
+
+/// Builds a zero-context `FileEntry` from one `git.diff.FileDiff`.
+pub fn entry_of(
+    repo: git.Repo,
+    mut store: git.object.Store,
+    fd: git.diff.FileDiff,
+    from_worktree: bool,
+) -> FileEntry needs { std.sys.Fs } fails { Fault } {
+    let old_data: Vec<u8> = load_blob(mut store, fd.old_oid)?
+    let new_data: Vec<u8> = if from_worktree {
+        if fd.new_mode == 0u32 { [] } else { read_worktree(repo.root, fd.path.clone())? }
+    } else {
+        load_blob(mut store, fd.new_oid)?
+    }
+    let binary: bool = diff.is_binary(old_data.view_of()) || diff.is_binary(new_data.view_of())
+    let patch: std.bytes.Bytes = git.diff.format_file_patch(
+        fd.path.clone(),
+        fd.old_mode,
+        fd.new_mode,
+        fd.old_oid,
+        fd.new_oid,
+        old_data.view_of(),
+        new_data.view_of(),
+        0u64,
+    )
+    let st: diff.Stats = diff.stats(diff.diff_lines(old_data.view_of(), new_data.view_of()).view_of())
+    FileEntry {
+        path: fd.path.clone(),
+        kind: kind_of(fd, binary),
+        old_mode: fd.old_mode,
+        new_mode: fd.new_mode,
+        is_binary: binary,
+        added: st.added,
+        deleted: st.deleted,
+        patch: patch.to_str() ?? "",
+    }
+}
+
+/// Builds a `FileEntry` for an untracked worktree file.
+pub fn untracked_entry(repo: git.Repo, path: str) -> FileEntry needs { std.sys.Fs } fails { Fault } {
+    let abs: str = std.path.join_in(std.path.host_flavor(), repo.root, path.clone())
+    let st: std.sys.Stat = try {
+        std.sys.Fs.lstat(abs)?
+    } catch {
+        _ => fail Fault.BadPath { path: path.clone(), reason: "cannot stat" }
+    }
+    let mode: u32 = git_mode(st) ?? 0o100644u32
+    let data: Vec<u8> = read_worktree(repo.root, path.clone())?
+    let binary: bool = diff.is_binary(data.view_of())
+    let patch: std.bytes.Bytes = git.diff.format_file_patch(
+        path.clone(), 0u32, mode, .None, .None, [], data.view_of(), 0u64,
+    )
+    FileEntry {
+        path: path.clone(),
+        kind: .Added,
+        old_mode: 0u32,
+        new_mode: mode,
+        is_binary: binary,
+        added: diff.stats(diff.diff_lines([], data.view_of()).view_of()).added,
+        deleted: 0u64,
+        patch: patch.to_str() ?? "",
+    }
+}
+
+/// Collects the changed entries for `scope`, optionally restricted to a path prefix.
+pub fn snapshot(
+    repo: git.Repo,
+    ix: git.index.Index,
+    mut store: git.object.Store,
+    scope: Scope,
+    prefix: str,
+) -> Vec<FileEntry> needs { std.sys.Fs } fails { Fault } {
+    let opts: git.diff.TreeDiffOptions = git.diff.TreeDiffOptions { prefix: prefix.clone() }
+    let files: Vec<FileEntry> = []
+    match scope {
+        .Worktree => {
+            let fds: Vec<git.diff.FileDiff> = try {
+                git.diff.diff_index_to_worktree(repo, ix.clone(), opts)?
+            } catch {
+                _ => fail Fault.Io { detail: "diff index->worktree: " }
+            }
+            for fd in fds {
+                if fd.new_mode != 0u32 && (fd.old_mode & 0xF000u32) == 0xA000u32 {
+                    files.push(untracked_entry(repo, fd.path.clone())?)
+                } else {
+                    files.push(entry_of(repo, mut store, fd, true)?)
+                }
+            }
+            for s in status_entries(repo)? {
+                if s.worktree is git.status.WorktreeState.Untracked
+                    && s.conflict is git.status.ConflictState.None {
+                    let matches: bool = prefix.len() == 0u64 || s.path == prefix
+                        || s.path.starts_with("${prefix}/")
+                    if matches {
+                        files.push(untracked_entry(repo, s.path.clone())?)
+                    }
+                }
+            }
+        },
+        .Staged => {
+            let tree: Option<git.Oid> = head_tree(repo, mut store)?
+            let fds: Vec<git.diff.FileDiff> = try {
+                git.diff.diff_tree_to_index(mut store, tree, ix.clone(), opts)?
+            } catch {
+                _ => fail Fault.Io { detail: "diff HEAD->index: " }
+            }
+            for fd in fds {
+                files.push(entry_of(repo, mut store, fd, false)?)
+            }
+        },
+        .Head => {
+            let tree: Option<git.Oid> = head_tree(repo, mut store)?
+            let fds: Vec<git.diff.FileDiff> = try {
+                git.diff.diff_trees(mut store, tree, .None, opts)?
+            } catch {
+                _ => fail Fault.Io { detail: "diff HEAD->empty: " }
+            }
+            for fd in fds {
+                files.push(entry_of(repo, mut store, fd, false)?)
+            }
+        },
+    }
+    files
+}
+
+/// Finds the entry for `path` in a snapshot.
+pub fn find_entry(entries: [FileEntry], path: str) -> Option<FileEntry> {
+    for e in entries {
+        if e.path == path { return .Some(e.clone()) }
+    }
+    .None
+}
+
+/// Compact text summary of a snapshot.
+pub fn render_compact(entries: [FileEntry]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for e in entries {
+        let tag: str = match e.kind {
+            .Added => "A",
+            .Deleted => "D",
+            .Modified => "M",
+            .TypeChanged => "T",
+            .ModeChanged => "m",
+            .Binary => "B",
+            .Symlink => "L",
+        }
+        out.push_str("${tag} ${e.path} +${e.added} -${e.deleted}\n")
+    }
+    out.to_str() ?? ""
+}
+
+/// Stat-only text summary of a snapshot.
+pub fn render_stat(entries: [FileEntry]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let total_add: u64 = 0u64
+    let total_del: u64 = 0u64
+    for e in entries {
+        total_add += e.added
+        total_del += e.deleted
+        out.push_str("${e.path} | +${e.added} -${e.deleted}\n")
+    }
+    out.push_str("${entries.len} files changed, +${total_add} -${total_del}\n")
+    out.to_str() ?? ""
+}
+
+/// Concatenated unified patch text for a snapshot.
+pub fn render_patch(entries: [FileEntry]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for e in entries {
+        out.push_str(e.patch.clone())
+    }
+    out.to_str() ?? ""
+}

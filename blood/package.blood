@@ -1,0 +1,28 @@
+Package {
+    name: "bach"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "git", source: .Blood, caps: [.Env, .Fs] }
+        Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+        Dep {
+            name: "diff",
+            source: .Blood,
+            caps: [],
+            allow_ffi: true,
+            allow_callbacks: [
+                "blood_diff_abi_version"
+                "blood_diff_unified"
+                "blood_diff_patch"
+                "blood_diff_lines"
+                "blood_edit_find"
+                "blood_edit_replace"
+                "blood_differ_new"
+                "blood_differ_lines"
+                "blood_differ_unified"
+                "blood_differ_free"
+            ]
+        }
+    ]
+    test_caps: [.Env, .Fs, .Stdio, .Process]
+}

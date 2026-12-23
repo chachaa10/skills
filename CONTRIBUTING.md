@@ -4,31 +4,34 @@ Focused fixes, regression tests, and documentation improvements are welcome.
 
 ## Ground rules
 
-- Keep workflow guidance in `git-commit/SKILL.md` and implementation details in `git-commit/bin/git-add-hunks.js`, `git-commit/src/`, and the committed `git-commit/dist/`. The TypeScript source in `git-commit/src/` is the source of truth for behavior.
-- Add a regression test in `git-commit/test/` for every behavior change.
+- Keep workflow guidance in `git-commit/SKILL.md` and the implementation in `blood/src/`. The Blood source under `blood/src/` is the source of truth for behavior; `git-commit/bin/bach` is its committed build output.
+- Add a regression test in `blood/test/` for every behavior change.
 - Use fake, mixed-character fixtures. Never commit real credentials.
+- No TypeScript, JavaScript, or npm dependencies in this repository.
 
 ## Development setup
 
-Node.js 24.12+ is required. Contributors install dev-only dependencies with `npm ci`; users of the installed skill run `git-commit/bin/git-add-hunks.js` with no install or build step.
+Install Blood 0.0.20 (pinned) and add it to your PATH (Clang 16+ is required to compile Blood programs):
 
 ```bash
-git clone https://github.com/chachaa10/skills.git
-cd skills
-npm ci
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood pkg lock
 ```
 
-Dev scripts:
+Development commands:
 
 | Command | Purpose |
 | --- | --- |
-| `npm test` | Run the Vitest suite |
-| `npm run lint` | Run oxlint, including the zero-comments rule |
-| `npm run format` | Apply oxfmt formatting |
-| `npm run format:check` | Check formatting without writing |
-| `npm run typecheck` | Run `tsc --noEmit` |
-| `npm run build` | Rebuild `git-commit/dist/` from `git-commit/src/` |
-| `npm run check:dist` | Verify committed build output is fresh |
+| `blood test` | Run the Blood unit and Git round-trip tests |
+| `blood check` | Incremental type, ownership and lint checks |
+| `blood lint` | Enforce Blood lint rules (see `blood-lint.json`) |
+| `blood build bach.main -o git-commit/bin/bach` | Rebuild the committed binary |
+| `blood run scripts/check_bin.blood -- --update` | Refresh `git-commit/bin/bach.fingerprint` after rebuilding the binary |
+| `BLOOD_NO_VERDICT_CACHE=1 blood test` | Run every test without cached verdicts |
+| `blood run scripts/check_bin.blood` | Verify sources match the fingerprint and the binary compiles and runs |
+
+Blood is pre-alpha and compiled binaries embed store-dependent metadata, so CI verifies the source fingerprint plus a fresh build/smoke test rather than byte equality.
 
 ## Proposing a change
 
@@ -36,10 +39,10 @@ For behavior changes, open an issue first with the current output, the expected 
 
 ## Commits and pull requests
 
-- Use Conventional Commits, for example `fix(git-commit): tighten DSN placeholder filter`.
-- Stage exact paths or hunks. Do not use `git add -A`, `git add .`, or `git commit -a`.
+- Use Conventional Commits, for example `fix(bach): tighten ignored-path checks`.
+- Stage exact paths, hunks, or stable-ID lines with `git-commit/bin/bach`. Do not use `git add -A`, `git add .`, or `git commit -a`.
 - Run the full test suite and the other dev checks before opening a pull request, and report the results.
-- Release notes are generated from Conventional Commits by `scripts/generate-release-notes.ts` when a `v*` tag is pushed. Keep commit types accurate.
+- Release notes are generated from Conventional Commits by `bach release-notes` when a `v*` tag is pushed. Keep commit types accurate.
 
 Security issues follow the private reporting process in [SECURITY.md](SECURITY.md), not a public issue.
 

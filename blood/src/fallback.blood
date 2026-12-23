@@ -1,0 +1,206 @@
+/// Git-plumbing compatibility path for split-index (`link`) and sparse-directory (`sdir`) repos.
+/// Normal repos never call this module and stay 100% subprocess-free.
+namespace bach
+
+/// Runs `git` in `repo.root`, returning captured stdout.
+fn git_out(repo: git.Repo, words: Vec<str>) -> str needs { std.sys.Process } fails { Fault } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, repo.root.clone())
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "color.ui=false")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "diff.external=")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "diff.textconv=")
+    for w in words { std.sys.arg(mut cmd, w) }
+    let out: std.sys.Output = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        _ => fail Fault.Io { detail: "git command failed" }
+    }
+    if out.status is std.sys.Exit.Code { code } && code != 0u8 {
+        fail Fault.Io { detail: "git failed: ${out.stderr}" }
+    }
+    out.stdout.clone()
+}
+
+/// True when the on-disk index needs Git's own writer (split-index or sparse-directory).
+pub fn needs_fallback(path: str, fmt: git.ObjectFormat)
+    -> bool needs { std.sys.Fs } fails { Fault } {
+    let h: IndexHeader = inspect_index(path, fmt)?
+    h.split_index || h.sparse_index
+}
+
+/// Extracts file entries from a unified multi-file patch produced by `git diff -U0`.
+fn entries_from_patch(patch: str) -> Vec<FileEntry> {
+    let lines: Vec<str> = patch_lines(patch.clone())
+    let out: Vec<FileEntry> = []
+    let chunk: Vec<str> = []
+    let flush: bool = false
+    for i in 0..lines.len() + 1u64 {
+        let header: bool = i < lines.len() && lines[i].starts_with("diff --git ")
+        if header && flush {
+            out.push(file_from_chunk(chunk.view_of()))
+            chunk = []
+        }
+        flush = flush || header
+        if i < lines.len() { chunk.push(lines[i].clone()) }
+    }
+    if flush && chunk.len() > 0u64 { out.push(file_from_chunk(chunk.view_of())) }
+    out
+}
+
+fn file_from_chunk(chunk: [str]) -> FileEntry {
+    let path: str = ""
+    let added: u64 = 0u64
+    let deleted: u64 = 0u64
+    let is_binary: bool = false
+    let old_mode: u32 = 0o100644u32
+    let new_mode: u32 = 0o100644u32
+    let in_hunk: bool = false
+    for line in chunk {
+        if line.starts_with("+++ b/") {
+            path = line[6..line.len()].clone()
+        } else if line.starts_with("diff --git ") && path.len() == 0u64 {
+            let rest: str = line[11..line.len()].clone()
+            let marker: str = " b/"
+            let p: Option<u64> = try { .Some(rest.find(marker)?) } catch { _ => .None }
+            match p {
+                .Some(i) => path = rest[i + 3u64..rest.len()].clone(),
+                .None => path = rest.clone(),
+            }
+        } else if line.starts_with("old mode ") {
+            old_mode = (std.num.parse_u64(line[9..line.len()]) ?? 0o100644u64).to_u32()
+        } else if line.starts_with("new mode ") {
+            new_mode = (std.num.parse_u64(line[9..line.len()]) ?? 0o100644u64).to_u32()
+        } else if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") {
+            is_binary = true
+        } else if line.starts_with("@@") {
+            in_hunk = true
+        } else if in_hunk {
+            if line.starts_with("+") && !line.starts_with("+++ ") { added += 1u64 }
+            else if line.starts_with("-") && !line.starts_with("--- ") { deleted += 1u64 }
+        }
+    }
+    let text: str = ""
+    for line in chunk {
+        std.text.push(mut text, line.clone())
+        std.text.push_byte(mut text, '\n')
+    }
+    let kind: ChangeKind = if is_binary { .Binary }
+        else if old_mode == 0u32 || new_mode == 0u32 { .Modified }
+        else if old_mode != new_mode { .ModeChanged }
+        else { .Modified }
+    FileEntry { path, kind, old_mode, new_mode, is_binary, added, deleted, patch: text }
+}
+
+/// Read-only survey for fallback repos, mirroring `snapshot`.
+pub fn fb_snapshot(repo: git.Repo, scope: Scope, prefix: str)
+    -> Vec<FileEntry> needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    let args: Vec<str> = ["diff", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-U0"]
+    let cmd: Vec<str> = args.clone()
+    if scope is .Staged { cmd.push("--cached") }
+    if prefix.len() > 0u64 { cmd.push("--"); cmd.push(prefix.clone()) }
+    let patch: str = git_out(repo, cmd)?
+    let out: Vec<FileEntry> = entries_from_patch(patch)
+    if scope is .Worktree {
+        let ls: Vec<str> = ["ls-files", "--others", "--exclude-standard"]
+        if prefix.len() > 0u64 { ls.push("--"); ls.push(prefix.clone()) }
+        let names: str = git_out(repo, ls)?
+        for name in names.lines() {
+            if name.len() > 0u64 { out.push(untracked_entry(repo, name.clone())?) }
+        }
+    }
+    out
+}
+
+/// Status lines for `review` in fallback repos.
+pub fn fb_status(repo: git.Repo) -> str needs { std.sys.Process } fails { Fault } {
+    git_out(repo, ["status", "--short", "--untracked-files=all"])?
+}
+
+/// Applies a fallback staging plan using Git plumbing, preserving exact selectors.
+pub fn fb_add(repo: git.Repo, req: AddRequest, dry_run: bool)
+    -> Vec<StagePlan> needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { Fault } {
+    let plans: Vec<StagePlan> = []
+    match req.mode {
+        .Paths => {
+            for input in req.paths {
+                let rel: str = resolve_path(repo, input.clone(), git.index.Index.empty(), true, req.allow_excluded)?
+                let excl: Option<str> = if req.allow_excluded { .None } else { default_exclusion(rel.clone()) }
+                if excl is .Some(_) {
+                    fail Fault.BadPath { path: rel.clone(), reason: "excluded by default; pass --allow-excluded" }
+                }
+                let fmt: git.ObjectFormat = try {
+                    repo.object_format()?
+                } catch {
+                    _ => fail Fault.Io { detail: "cannot read object format" }
+                }
+                let result_oid: Option<git.Oid> = match stat_of(std.path.join_in(std.path.host_flavor(), repo.root, rel.clone())) {
+                    .Some(_) => {
+                        let data: Vec<u8> = read_worktree(repo.root, rel.clone())?
+                        .Some(git.Oid.hash_object(fmt, .Blob, data.view_of()))
+                    },
+                    .None => .None,
+                }
+                plans.push(StagePlan {
+                    path: rel.clone(), mode: .Paths, base_oid: .None, result_oid,
+                    patch: "", warnings: [], exclusions: [],
+                })
+            }
+        },
+        .Hunks | .Lines => {
+            let rel: str = resolve_path(repo, req.path.clone(), git.index.Index.empty(), false, req.allow_excluded)?
+            let entries: Vec<FileEntry> = fb_snapshot(repo, .Worktree, rel.clone())?
+            let found: Option<FileEntry> = find_entry(entries.view_of(), rel.clone())
+            let entry: FileEntry = match found {
+                .Some(e) => e,
+                .None => fail Fault.NoChanges { path: rel.clone() },
+            }
+            if entry.is_binary || entry.new_mode == 0u32 {
+                fail Fault.BadPath { path: rel.clone(), reason: "binary or deleted file; stage it whole with --paths" }
+            }
+            let lines: Vec<str> = patch_lines(entry.patch.clone())
+            let annotated: Vec<PatchLine> = annotate(lines)
+            let raw_sel: Vec<str> = if req.selectors.len() == 0u64 { ["all"] } else { req.selectors.clone() }
+            let wanted: Vec<u64> = match req.mode {
+                .Hunks => hunk_positions(annotated.view_of(), resolve_hunks(lines.view_of(), raw_sel)?),
+                _ => resolve_lines(annotated.view_of(), raw_sel)?,
+            }
+            let set: std.Set<u64> = std.Set.new<u64>()
+            for p in wanted { let _ = set.insert(p) }
+            let selected: str = slice_lines(annotated.view_of(), set, false)
+            if !has_change(selected.clone()) {
+                fail Fault.BadSelector { reason: "no changed lines selected" }
+            }
+            plans.push(StagePlan {
+                path: rel.clone(), mode: req.mode, base_oid: .None, result_oid: .None,
+                patch: selected, warnings: [], exclusions: [],
+            })
+        },
+    }
+    if !dry_run {
+        let tmp: str = try {
+            std.os.temp_dir("/tmp", "bach_apply")?
+        } catch {
+            _ => fail Fault.Io { detail: "cannot create temporary directory" }
+        }
+        defer { let _ = (try std.os.remove_all(tmp)).ok() }
+        let patch_file: str = "${tmp}/selected.patch"
+        for plan in plans {
+            if plan.mode is .Paths {
+                let _: str = git_out(repo, ["add", "--", plan.path.clone()])?
+            } else {
+                try {
+                    std.sys.Fs.write(patch_file.clone(), std.bytes.of_str(plan.patch.clone()))?
+                } catch {
+                    _ => fail Fault.Io { detail: "cannot write temporary patch" }
+                }
+                let _: str = git_out(repo, ["apply", "--cached", "--recount", "--unidiff-zero", "--check", patch_file.clone()])?
+                let _: str = git_out(repo, ["apply", "--cached", "--recount", "--unidiff-zero", patch_file.clone()])?
+            }
+        }
+    }
+    plans
+}

@@ -1,0 +1,258 @@
+/// `bach`: an agentic-first Git staging CLI written entirely in Blood.
+namespace bach
+
+/// Options collected from the `add` subcommand.
+pub struct AddOpts {
+    pub args: Vec<str>
+    pub paths: bool
+    pub hunks: bool
+    pub lines: bool
+    pub dry_run: bool
+    pub check: bool
+    pub allow_excluded: bool
+    pub format: str
+    pub list: bool
+}
+
+/// Opens the repository, index (with OIDs), and object store from the current directory.
+/// Returns `fallback = true` for split-index / sparse-directory repos, which use Git plumbing.
+fn open_repo() -> (git.Repo, git.index.Index, git.object.Store, git.ObjectFormat, bool)
+    needs { std.sys.Fs } fails { Fault } {
+    let repo: git.Repo = try {
+        git.discover(".")?
+    } catch {
+        _ => fail Fault.NotARepo { path: "." }
+    }
+    if repo.bare {
+        fail Fault.NotARepo { path: "." }
+    }
+    let fmt: git.ObjectFormat = try {
+        repo.object_format()?
+    } catch {
+        _ => fail Fault.UnsupportedIndex { detail: "cannot read object format" }
+    }
+    let fallback: bool = needs_fallback(repo.index_path(), fmt)?
+    let ix: git.index.Index = if fallback {
+        git.index.Index.empty()
+    } else {
+        try {
+            git.index.read_with(repo.git_dir, git.index.Options.all_with_oids())?
+        } catch {
+            _ => fail Fault.UnsupportedIndex { detail: "cannot read git index" }
+        }
+    }
+    let store: git.object.Store = try {
+        git.object.Store.open(repo)?
+    } catch {
+        _ => fail Fault.Io { detail: "cannot open object store" }
+    }
+    (repo, ix, store, fmt, fallback)
+}
+
+fn looks_like_selector(s: str) -> bool {
+    if is_line_id(s) { return true }
+    if s == "all" { return true }
+    let dash: Option<u64> = try { .Some(s.find("-")?) } catch { _ => .None }
+    match dash {
+        .Some(i) => {
+            let _: u64 = std.num.parse_u64(s[0..i]) ?? return false
+            let _: u64 = std.num.parse_u64(s[i + 1u64..s.len()]) ?? return false
+            true
+        },
+        .None => (std.num.parse_u64(s) ?? 0u64) > 0u64,
+    }
+}
+
+/// Infers the staging mode from explicit flags and positional arguments.
+fn infer_add_mode(opts: AddOpts, ix: git.index.Index, root: str) -> AddRequest
+    needs { std.sys.Fs } fails { Fault } {
+    let args: Vec<str> = opts.args
+    if args.len() == 0u64 { fail Fault.Usage { detail: "missing path" } }
+    let mode: StageMode = if opts.paths {
+        .Paths
+    } else if opts.hunks {
+        .Hunks
+    } else if opts.lines {
+        .Lines
+    } else {
+        let first: str = args[0].clone()
+        let rest: Vec<str> = []
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        if rest.len() > 0u64 && looks_like_selector(rest[0].clone()) {
+            if is_line_id(rest[0].clone()) { .Lines } else { .Hunks }
+        } else {
+            let norm: str = std.path.normalize_in(std.path.host_flavor(), first)
+            let abs: str = std.path.join_in(std.path.host_flavor(), root, norm)
+            let st: Option<std.sys.Stat> = stat_of(abs)
+            let tracked: bool = index_entry(ix.clone(), norm) is .Some(_)
+            if rest.len() > 0u64 && (st is .Some(_) || tracked) { .Hunks } else { .Paths }
+        }
+    }
+    let path: str = if mode is .Paths { "" } else { args[0].clone() }
+    let selectors: Vec<str> = []
+    let paths: Vec<str> = []
+    if mode is .Paths {
+        for a in args { paths.push(a.clone()) }
+    } else {
+        for i in 1..args.len() { selectors.push(args[i].clone()) }
+    }
+    AddRequest {
+        mode,
+        path,
+        selectors,
+        paths,
+        allow_excluded: opts.allow_excluded,
+    }
+}
+
+fn run_diff(scope: str, format: str, path: Vec<str>, lines: bool) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Stdio } fails { Fault } {
+    let sc: Scope = parse_scope(scope.clone())?
+    let (repo, ix, store, _fmt, fb): (git.Repo, git.index.Index, git.object.Store, git.ObjectFormat, bool) = open_repo()?
+    let prefix: str = if path.len() == 1u64 { path[0].clone() } else { "" }
+    let entries: Vec<FileEntry> = if fb {
+        fb_snapshot(repo, sc, prefix.clone())?
+    } else {
+        snapshot(repo, ix, mut store, sc, prefix.clone())?
+    }
+    let fmt: str = if lines && format == "compact" { "lines" } else { format.clone() }
+    let text: str = render_diff(entries.view_of(), sc, fmt, prefix)?
+    emit(text)
+}
+
+fn run_add(opts: AddOpts) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Stdio } fails { Fault } {
+    let (repo, ix, store, fmt, fb): (git.Repo, git.index.Index, git.object.Store, git.ObjectFormat, bool) = open_repo()?
+    let req: AddRequest = infer_add_mode(opts, ix.clone(), repo.root.clone())?
+    if fb {
+        let dry_run: bool = opts.dry_run || opts.check
+        let plans: Vec<StagePlan> = if opts.list && req.mode is .Paths && req.paths.len() == 1u64 {
+            let entries: Vec<FileEntry> = fb_snapshot(repo, .Worktree, req.paths[0].clone())?
+            let found: Option<FileEntry> = find_entry(entries.view_of(), req.paths[0].clone())
+            let entry: FileEntry = match found {
+                .Some(e) => e,
+                .None => fail Fault.NoChanges { path: req.paths[0].clone() },
+            }
+            emit(format_hunks(req.paths[0].clone(), patch_lines(entry.patch.clone()).view_of()))
+            return 0u8
+        } else {
+            fb_add(repo, req, dry_run)?
+        }
+        emit(render_plans(plans.view_of(), dry_run, opts.format.clone())?)
+        return 0u8
+    }
+    if opts.list && req.mode is .Paths && req.paths.len() == 1u64 {
+        let rel: str = resolve_path(repo, req.paths[0].clone(), ix.clone(), false, opts.allow_excluded)?
+        let entries: Vec<FileEntry> = snapshot(repo, ix.clone(), mut store, .Worktree, rel.clone())?
+        let found: Option<FileEntry> = find_entry(entries.view_of(), rel.clone())
+        let entry: FileEntry = match found {
+            .Some(e) => e,
+            .None => fail Fault.NoChanges { path: rel.clone() },
+        }
+        emit(format_hunks(rel, patch_lines(entry.patch.clone()).view_of()))
+        return 0u8
+    }
+    let plans: Vec<StagePlan> = plan_add(repo, ix.clone(), mut store, req)?
+    let dry_run: bool = opts.dry_run || opts.check
+    if !dry_run {
+        let _: git.Oid = apply_plans(repo, ix, mut store, plans.view_of(), fmt)?
+    }
+    let text: str = render_plans(plans.view_of(), dry_run, opts.format.clone())?
+    emit(text)
+}
+
+fn run_review(staged: bool, format: str) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Stdio } fails { Fault } {
+    let (repo, ix, store, _fmt, fb): (git.Repo, git.index.Index, git.object.Store, git.ObjectFormat, bool) = open_repo()?
+    let scope: Scope = if staged { .Staged } else { .Worktree }
+    let entries: Vec<FileEntry> = if fb {
+        fb_snapshot(repo, scope, "")?
+    } else {
+        snapshot(repo, ix, mut store, scope, "")?
+    }
+    if format == "json" {
+        emit(render_diff(entries.view_of(), scope, "json", "")?)
+        return 0u8
+    }
+    if fb {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        out.push_str("status:\n")
+        out.push_str(fb_status(repo)?)
+        out.push_str("\n")
+        out.push_str(render_patch(entries.view_of()))
+        emit(out.to_str() ?? "")
+        return 0u8
+    }
+    let status: Vec<git.status.Entry> = status_entries(repo)?
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("status:\n")
+    for s in status {
+        if s.conflict is git.status.ConflictState.None && s.worktree is git.status.WorktreeState.Ignored {
+            continue
+        }
+        out.push_str("${s.xy()} ${s.path}\n")
+    }
+    out.push_str("\n")
+    out.push_str(render_patch(entries.view_of()))
+    emit(out.to_str() ?? "")
+}
+
+fn run_check_message(subject: str) -> str fails { Fault } {
+    check_subject(subject.clone())?
+}
+
+fn report_fault(move f: Fault) -> u8 needs { std.sys.Stdio } {
+    let code: u8 = Fault.exit_code(f.clone())
+    std.sys.Stdio.eprintln("bach: error: ${Fault.message(f)}")
+    code
+}
+
+fn emit(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+    } catch {
+        _ => ()
+    }
+    0u8
+}
+
+fn run_release_notes(tag: Option<str>, previous: Option<str>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let (repo, _ix, store, _fmt, _fb): (git.Repo, git.index.Index, git.object.Store, git.ObjectFormat, bool) = open_repo()?
+    let cur: str = match tag {
+        .Some(t) => t,
+        .None => fail Fault.Usage { detail: "--tag is required" },
+    }
+    let text: str = release_notes(repo, mut store, cur.clone(), previous)?
+    emit(text)
+}
+
+fn dispatch(cmd: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Stdio } {
+    try {
+        match cmd {
+            Command.Diff { scope, format, path, lines } => run_diff(scope, format, path, lines)?,
+            Command.Add { args, paths, hunks, lines, dry_run, check, allow_excluded, format, list } =>
+                run_add(AddOpts { args: args.clone(), paths, hunks, lines, dry_run, check, allow_excluded, format: format.clone(), list })?,
+            Command.Review { staged, format } => run_review(staged, format)?,
+            Command.CheckMessage { subject } => {
+                let text: str = run_check_message(subject)?
+                emit(text)
+            },
+            Command.ReleaseNotes { tag, previous } => run_release_notes(tag, previous)?,
+            Command.Help => emit(help_text()),
+        }
+    } catch {
+        f => report_fault(f),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.FsSys, std.os.Libc } {
+        try {
+            let cmd: Command = cli.parse<Command>(std.os.args())?
+            dispatch(cmd)
+        } catch {
+            u => cli.report(u),
+        }
+    }
+}

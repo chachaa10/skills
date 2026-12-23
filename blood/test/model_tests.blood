@@ -1,0 +1,22 @@
+/// Tests for default exclusions and commit-subject validation.
+namespace bach_tests
+
+test "default exclusions cover generated, editor, pi and credential paths" {
+    assert bach.default_exclusion("dist/app.js") is .Some(_)
+    assert bach.default_exclusion("node_modules/x") is .Some(_)
+    assert bach.default_exclusion(".pi/tasks/a.json") is .Some(_)
+    assert bach.default_exclusion(".env") is .Some(_)
+    assert bach.default_exclusion(".env.local") is .Some(_)
+    assert bach.default_exclusion("id_rsa") is .Some(_)
+    assert bach.default_exclusion("src/main.blood") is .None
+    assert bach.default_exclusion(".env.example") is .None
+}
+
+test "check message accepts one reason and rejects 'and' or long subjects" {
+    assert bach.check_subject("feat(bach): stage exact lines")? == "subject ok\n"
+    assert (try { bach.check_subject("fix: a and b")?; true } catch { _ => false }) == false
+    assert (try { bach.check_subject("")?; true } catch { _ => false }) == false
+    let long: str = "feat: $"
+    for _ in 0..80u64 { std.text.push(mut long, "x") }
+    assert (try { bach.check_subject(long)?; true } catch { _ => false }) == false
+}

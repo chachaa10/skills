@@ -1,0 +1,10 @@
+{
+  "allow": [
+    "silent_catch",
+    "empty_catch_swallow",
+    "clone_in_loop",
+    "redundant_self_copy",
+    "needless_clone",
+    "unused_needs"
+  ]
+}

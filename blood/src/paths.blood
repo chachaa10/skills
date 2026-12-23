@@ -1,0 +1,195 @@
+/// Repository-relative path resolution and safety guardrails.
+namespace bach
+
+/// Best-effort lstat of `abs`.
+pub fn stat_of(abs: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try { let st: std.sys.Stat = std.sys.Fs.lstat(abs)?; .Some(st) } catch { _ => .None }
+}
+
+/// Returns the index entry for `path` (stage 0 preferred), if present.
+pub fn index_entry(ix: git.index.Index, path: str) -> Option<git.index.Entry> {
+    let raw: [u8] = std.bytes.of_str(path)
+    let first: Option<u64> = ix.find(raw)
+    match first {
+        .None => .None,
+        .Some(idx) => {
+            let e: git.index.Entry = ix.entry(idx) ?? return .None
+            if e.stage == 0u8 { return .Some(e) }
+            let n: u64 = ix.len()
+            let found: Option<git.index.Entry> = .None
+            for i in idx..n {
+                let cur: git.index.Entry = ix.entry(i) ?? continue
+                if !std.bytes.eq(e.path(ix), cur.path(ix)) { break }
+                if cur.stage == 0u8 { found = .Some(cur) }
+            }
+            found
+        },
+    }
+}
+
+/// Whether any unmerged stage for `path` exists in the index.
+pub fn has_conflict(ix: git.index.Index, path: str) -> bool {
+    let raw: [u8] = std.bytes.of_str(path)
+    let first: Option<u64> = ix.find(raw)
+    match first {
+        .None => false,
+        .Some(idx) => {
+            let e: git.index.Entry = ix.entry(idx) ?? return false
+            if e.stage != 0u8 { return true }
+            let n: u64 = ix.len()
+            for i in idx + 1u64..n {
+                let cur: git.index.Entry = ix.entry(i) ?? continue
+                if !std.bytes.eq(e.path(ix), cur.path(ix)) { break }
+                if cur.stage != 0u8 { return true }
+            }
+            false
+        },
+    }
+}
+
+/// Index OID for `path` (stage 0), if present.
+pub fn index_oid(ix: git.index.Index, path: str) -> Option<git.Oid> {
+    let raw: [u8] = std.bytes.of_str(path)
+    match ix.find(raw) {
+        .None => .None,
+        .Some(i) => ix.entry_oid(i),
+    }
+}
+
+/// True if `rel` has a `.git` path segment or sits inside a nested repository.
+pub fn inside_git_or_nested(root: str, rel: str) -> bool needs { std.sys.Fs } {
+    let parts: Vec<str> = rel.split("/")
+    let prefix: str = ""
+    for i in 0..parts.len() {
+        let part: str = parts[i]
+        if part == ".git" { return true }
+        if i + 1u64 < parts.len() {
+            prefix = if prefix.len() == 0u64 { part.clone() } else { "${prefix}/${part}" }
+            let probe: str = std.path.join_in(std.path.host_flavor(), root, prefix)
+            if stat_of("${probe}/.git") is .Some(_) { return true }
+        }
+    }
+    false
+}
+
+/// Loads one ignore file into `ig`, returning false when it is absent or unreadable.
+fn load_ignore_file(
+    mut ig: walk.Ignore,
+    base: str,
+    abs_path: str,
+    tier: walk.Tier,
+) -> bool needs { std.sys.Fs } {
+    let raw: std.bytes.Bytes = try {
+        std.sys.Fs.read_regular_bounded(abs_path, 1_048_576u64)?
+    } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => return false,
+        std.sys.IoError { kind: std.sys.IoKind.NotDir, .. } => return false,
+        std.sys.IoError { kind: std.sys.IoKind.Invalid, .. } => return false,
+        _ => return false,
+    }
+    ig.add_bytes_tiered(base, walk.BaseKind.UnderRoot, raw.view_of(), tier)
+    true
+}
+
+/// True if `rel` matches `.git/info/exclude` or any `.gitignore` from the root down.
+pub fn is_ignored(repo: git.Repo, rel: str) -> bool needs { std.sys.Fs } {
+    let ig: walk.Ignore = walk.Ignore.empty()
+    let exclude: str = std.path.join_in(
+        std.path.host_flavor(),
+        std.path.join_in(std.path.host_flavor(), repo.common_dir, "info"),
+        "exclude",
+    )
+    let _ = load_ignore_file(mut ig, "", exclude, walk.Tier.Exclude)
+    let root_ignore: str = std.path.join_in(std.path.host_flavor(), repo.root, ".gitignore")
+    let _ = load_ignore_file(mut ig, "", root_ignore, walk.Tier.Gitignore)
+    let parts: Vec<str> = rel.split("/")
+    let prefix: str = ""
+    for i in 0..parts.len().saturating_sub(1u64) {
+        let dir: str = if prefix.len() == 0u64 { parts[i].clone() } else { "${prefix}/${parts[i]}" }
+        let abs: str = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), repo.root, dir.clone()), ".gitignore")
+        let _ = load_ignore_file(mut ig, dir.clone(), abs, walk.Tier.Gitignore)
+        prefix = dir
+    }
+    ig.ignored(rel, walk.EntryKind.File)
+}
+
+/// Resolves a user-supplied path to a safe repository-relative path.
+/// Refuses absolute paths, escaping `..`, `.git` internals, nested repos, directories
+/// (unless `allow_dir`), non-existent non-tracked paths, and conflicted entries.
+pub fn resolve_path(
+    repo: git.Repo,
+    input: str,
+    ix: git.index.Index,
+    allow_dir: bool,
+    allow_ignored: bool,
+) -> str needs { std.sys.Fs } fails { Fault } {
+    if input.len() == 0u64 { fail Fault.BadPath { path: input.clone(), reason: "empty file path" } }
+    if input.contains("\n") { fail Fault.BadPath { path: input.clone(), reason: "newlines in paths are not supported" } }
+    if std.path.is_abs_in(std.path.host_flavor(), input) {
+        fail Fault.BadPath { path: input.clone(), reason: "pass a repository-relative path" }
+    }
+    let norm: str = std.path.normalize_in(std.path.host_flavor(), input)
+    if norm == "." || norm == ".." || norm.starts_with("../") {
+        fail Fault.BadPath { path: input.clone(), reason: "path escapes the repository" }
+    }
+    if inside_git_or_nested(repo.root, norm) {
+        fail Fault.BadPath { path: input.clone(), reason: "inside .git or a nested repository" }
+    }
+    if has_conflict(ix, norm) {
+        fail Fault.Conflicts { path: norm.clone() }
+    }
+    if !allow_ignored && is_ignored(repo, norm.clone()) {
+        fail Fault.BadPath { path: norm.clone(), reason: "ignored by .gitignore; stage it only if you mean to (--allow-excluded to override)" }
+    }
+    let abs: str = std.path.join_in(std.path.host_flavor(), repo.root, norm)
+    let st: Option<std.sys.Stat> = stat_of(abs)
+    let tracked: bool = index_entry(ix, norm) is .Some(_)
+    match st {
+        .Some(s) => {
+            if s.kind is std.sys.FileKind.Dir {
+                if !allow_dir || tracked {
+                    fail Fault.BadPath { path: input.clone(), reason: "directory; pass files" }
+                }
+            } else if !(s.kind is std.sys.FileKind.File) && !(s.kind is std.sys.FileKind.Symlink) {
+                fail Fault.BadPath { path: input.clone(), reason: "not a regular file or symlink" }
+            }
+        },
+        .None => {
+            if !tracked {
+                fail Fault.BadPath { path: input.clone(), reason: "does not exist and is not tracked" }
+            }
+        },
+    }
+    norm
+}
+
+/// Converts a POSIX `st_mode` word to a Git index mode, or `.None` for unsupported types.
+pub fn git_mode(stat: std.sys.Stat) -> Option<u32> {
+    let type_bits: u16 = stat.mode & 0xF000u16
+    if type_bits == 0xA000u16 { return .Some(0o120000u32) }
+    if type_bits != 0x8000u16 { return .None }
+    if (stat.mode & 0o111u16) != 0u16 { .Some(0o100755u32) } else { .Some(0o100644u32) }
+}
+
+/// Reads a regular file (or symlink target) bounded to 64 MiB.
+pub fn read_worktree(root: str, rel: str) -> Vec<u8> needs { std.sys.Fs } fails { Fault } {
+    let abs: str = std.path.join_in(std.path.host_flavor(), root, rel)
+    let st: std.sys.Stat = try {
+        std.sys.Fs.lstat(abs)?
+    } catch {
+        e => fail Fault.Io { detail: "${abs}: ${std.text.show(e)}" }
+    }
+    if st.kind is std.sys.FileKind.Symlink {
+        let dest: str = try {
+            std.sys.Fs.read_link(abs)?
+        } catch {
+            e => fail Fault.Io { detail: "${abs}: ${std.text.show(e)}" }
+        }
+        return std.bytes.of_str(dest)
+    }
+    try {
+        std.sys.Fs.read_regular_bounded(abs, 67_108_864u64)?.into_vec()
+    } catch {
+        e => fail Fault.Io { detail: "${abs}: ${std.text.show(e)}" }
+    }
+}
