@@ -3,9 +3,9 @@ import { join } from 'node:path';
 
 import { PROG } from './config.ts';
 import { runGit } from './git.ts';
+import { assignLineIds } from './line-ids.ts';
 import { die, emit, warn } from './output.ts';
 import { isTracked, refuseLineSymlink, resolvePath } from './paths.ts';
-import { isSensitivePath, redactDiff, reportSecretFiles } from './secrets.ts';
 import type { RunContext } from './types.ts';
 
 function linesOf(text: string): string[] {
@@ -146,22 +146,15 @@ export async function listHunks(diffFile: string): Promise<void> {
   emit(numbered);
 }
 
-export async function listNumberedLines(
-  ctx: RunContext,
-  rel: string,
-  diffFile: string,
-): Promise<void> {
+export async function listNumberedLines(rel: string, diffFile: string): Promise<void> {
   emit([`file: ${rel}`]);
-  if (isSensitivePath(rel)) {
-    emit(['lines: withheld (secret-bearing path)']);
-    return;
-  }
   const text = await readFile(diffFile, 'utf8');
   const count = text.split('\n').length - 1;
   emit([`lines: ${count}`]);
-  const redacted = redactDiff(text);
-  const numbered = linesOf(redacted).map(
-    (line, index) => `${String(index + 1).padStart(3, ' ')}  ${line}`,
+  const lines = linesOf(text);
+  const ids = assignLineIds(lines);
+  const numbered = lines.map(
+    (line, index) => `${String(index + 1).padStart(3, ' ')}  ${ids[index].padEnd(8, ' ')}  ${line}`,
   );
   emit(numbered);
 }
@@ -174,9 +167,8 @@ export async function listLines(
 ): Promise<void> {
   const rel = await resolvePath(cwd, ctx.repoRoot, input);
   refuseLineSymlink(ctx.repoRoot, rel);
-  reportSecretFiles(ctx.repoRoot, [rel]);
   await pathDiffToFile(ctx, rel, diffFile);
   const text = await readFile(diffFile, 'utf8');
   if (text.length === 0) die(`no unstaged changes in '${rel}'`);
-  await listNumberedLines(ctx, rel, diffFile);
+  await listNumberedLines(rel, diffFile);
 }

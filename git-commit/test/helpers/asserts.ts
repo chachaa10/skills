@@ -17,6 +17,10 @@ export function expectStdoutLacks(result: Result, needle: string, message?: stri
   expect(result.stdout, message ?? 'stdout').not.toContain(needle);
 }
 
+export function expectStdoutMatch(result: Result, pattern: RegExp, message?: string): void {
+  expect(result.stdout, message ?? 'stdout').toMatch(pattern);
+}
+
 export function expectStderrHas(result: Result, needle: string, message?: string): void {
   expect(result.stderr, message ?? 'stderr').toContain(needle);
 }

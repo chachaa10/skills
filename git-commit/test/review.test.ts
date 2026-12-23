@@ -9,7 +9,6 @@ import {
   expectStagedDiff,
   expectStagedEmpty,
   expectStderrHas,
-  expectStderrLacks,
   expectStdoutHas,
   expectStdoutLacks,
 } from './helpers/asserts.ts';
@@ -17,10 +16,6 @@ import { runCli } from './helpers/cli.ts';
 import { withFixture } from './helpers/fixture.ts';
 
 type Fixture = Parameters<Parameters<typeof withFixture>[0]>[0];
-
-const OPAQUE_AUTH = '7f3a9c2e5b1d4f6082ad6e7c3b9f1428';
-const OPAQUE_BEARER = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6';
-const OPAQUE_PEM = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ';
 
 function run(fixture: Fixture, args: readonly string[]): ReturnType<typeof runCli> {
   return runCli(args, { cwd: fixture.root });
@@ -150,50 +145,23 @@ async function checkNewFileNoEol(fixture: Fixture): Promise<void> {
   expect(indexContent.stdout, 'content: new file no EOF staged').toBe('a\nb');
 }
 
-async function seedReviewFixture(fixture: Fixture): Promise<void> {
+async function checkPlainReview(fixture: Fixture): Promise<void> {
   await fixture.write('app.conf', 'visible context\n');
   await fixture.commit();
-  await fixture.write(
-    'app.conf',
-    `visible context\nSERVICE_AUTH = ${OPAQUE_AUTH}\nAuthorization: Bearer ${OPAQUE_BEARER}\n${OPAQUE_PEM}\n`,
-  );
-}
-
-async function checkReviewUnknown(fixture: Fixture): Promise<void> {
-  await seedReviewFixture(fixture);
-
-  const reviewed = await run(fixture, ['--review']);
-  expectExitStatus(reviewed, 0, 'review unknown: rc');
-  expectStdoutLacks(reviewed, OPAQUE_AUTH, 'review unknown: assignment value absent');
-  expectStdoutLacks(reviewed, OPAQUE_BEARER, 'review unknown: bearer value absent');
-  expectStdoutLacks(reviewed, OPAQUE_PEM, 'review unknown: bare token absent');
-  expectStdoutHas(reviewed, '[REDACTED]', 'review unknown: suspicious lines redacted');
-  expectStdoutHas(reviewed, 'visible context', 'review unknown: benign line kept');
-  expectStderrHas(reviewed, 'possible secret', 'review unknown: warns without values');
-  expectStderrLacks(reviewed, OPAQUE_AUTH, 'review unknown: warning has no value');
-}
-
-async function checkStagedReviewUnknown(fixture: Fixture): Promise<void> {
-  await fixture.write('staged.conf', `visible context\nSERVICE_AUTH = ${OPAQUE_AUTH}\n`);
+  await fixture.write('app.conf', 'visible context\nchanged line\n');
+  await fixture.write('staged.conf', 'staged line\n');
   await fixture.git(['add', '--', 'staged.conf']);
 
-  const stagedReview = await run(fixture, ['--review', '--staged']);
-  expectExitStatus(stagedReview, 0, 'review staged unknown: rc');
-  expectStdoutLacks(stagedReview, OPAQUE_AUTH, 'review staged unknown: value absent');
-  expectStdoutHas(stagedReview, '[REDACTED]', 'review staged unknown: line redacted');
-  expectStdoutHas(stagedReview, 'visible context', 'review staged unknown: benign line kept');
-  expectStderrHas(stagedReview, 'possible secret', 'review staged unknown: warns without values');
-  expectStderrLacks(stagedReview, OPAQUE_AUTH, 'review staged unknown: warning has no value');
-  await expectStagedDiff(
-    fixture,
-    `+SERVICE_AUTH = ${OPAQUE_AUTH}`,
-    'review staged unknown: index untouched',
-  );
-}
+  const reviewed = await run(fixture, ['--review']);
+  expectExitStatus(reviewed, 0, 'review plain: rc');
+  expectStdoutHas(reviewed, '+changed line', 'review plain: unstaged diff printed');
+  expectStdoutHas(reviewed, '+staged line', 'review plain: staged diff printed');
+  expect(reviewed.stderr, 'review plain: no stderr').toBe('');
 
-async function checkReviewUnknownFormats(fixture: Fixture): Promise<void> {
-  await checkReviewUnknown(fixture);
-  await checkStagedReviewUnknown(fixture);
+  const stagedReview = await run(fixture, ['--review', '--staged']);
+  expectExitStatus(stagedReview, 0, 'review staged plain: rc');
+  expectStdoutHas(stagedReview, '+staged line', 'review staged plain: index diff printed');
+  expectStdoutLacks(stagedReview, '+changed line', 'review staged plain: worktree diff absent');
 }
 
 describe('review', () => {
@@ -220,8 +188,8 @@ describe('review', () => {
     await withFixture(checkNewFileNoEol);
   });
 
-  it('test_review_unknown_formats', async () => {
+  it('prints plain diffs without secret filtering', async () => {
     expect.hasAssertions();
-    await withFixture(checkReviewUnknownFormats);
+    await withFixture(checkPlainReview);
   });
 });

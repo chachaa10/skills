@@ -10,9 +10,8 @@ import {
   expectIndexEmpty,
   expectNoIndexDiff,
   expectStderrHas,
-  expectStderrLacks,
   expectStdoutHas,
-  expectStdoutLacks,
+  expectStdoutMatch,
   expectUnstagedDiff,
   expectUnstagedEmpty,
 } from './helpers/asserts.ts';
@@ -37,10 +36,14 @@ async function checkLinesListingOutput(fixture: Fixture): Promise<void> {
   expectExitStatus(result, 0, 'lines list: rc');
   expectStdoutHas(result, 'file: f.txt', 'lines list: path');
   expectStdoutHas(result, 'lines: 7', 'lines list: count');
-  expectStdoutHas(result, '  1  diff --git a/f.txt b/f.txt', 'lines list: numbered preamble');
-  expectStdoutHas(result, '  5  @@', 'lines list: numbered hunk header');
-  expectStdoutHas(result, '  6  -b', 'lines list: numbered removal');
-  expectStdoutHas(result, '  7  +B', 'lines list: numbered addition');
+  expectStdoutHas(
+    result,
+    '  1            diff --git a/f.txt b/f.txt',
+    'lines list: numbered preamble',
+  );
+  expectStdoutHas(result, '  5            @@', 'lines list: numbered hunk header');
+  expectStdoutMatch(result, /  6  [0-9a-f]{8}  -b/, 'lines list: numbered removal with ID');
+  expectStdoutMatch(result, /  7  [0-9a-f]{8}  \+B/, 'lines list: numbered addition with ID');
 }
 
 async function seedLinesStage(fixture: Fixture): Promise<void> {
@@ -65,42 +68,6 @@ async function checkLineRemovalStage(fixture: Fixture): Promise<void> {
   await expectIndexDiff(fixture, '-d', 'lines stage: removal staged');
   await expectNoIndexDiff(fixture, '+D', 'lines stage: paired addition not staged');
   expectStdoutHas(removal, 'staged 1 line range(s) from f.txt', 'lines stage: report');
-}
-
-async function seedLinesSecretGate(fixture: Fixture): Promise<void> {
-  await fixture.write('f.txt', 'a\nb\nc\n');
-  await fixture.commit();
-  await fixture.write('f.txt', 'a\nAPI_KEY=fixtureOnlyValue123\nc\n');
-}
-
-async function checkHeuristicSecretGate(fixture: Fixture): Promise<void> {
-  const result = await run(fixture, ['--lines', 'f.txt', '7']);
-  expectExitStatus(result, 1, 'lines secret: heuristic gate rc');
-  expectStderrHas(result, 'no part staged', 'lines secret: heuristic warning');
-  expectStderrLacks(result, 'fixtureOnlyValue123', 'lines secret: heuristic value withheld');
-  expectStdoutLacks(result, 'fixtureOnlyValue123', 'lines secret: heuristic value not printed');
-  await expectIndexEmpty(fixture, 'lines secret: heuristic leaves index empty');
-}
-
-async function checkSignatureSecretGate(fixture: Fixture): Promise<void> {
-  await fixture.write('aws.txt', 'prefix AKIA1234567890ABCDEF suffix\n');
-  const result = await run(fixture, ['--lines', 'aws.txt', '7']);
-  expectExitStatus(result, 1, 'lines secret: signature gate rc');
-  expectStderrHas(result, 'no part staged', 'lines secret: signature warning');
-  expectStderrLacks(result, 'AKIA1234567890ABCDEF', 'lines secret: signature value withheld');
-  await expectIndexEmpty(fixture, 'lines secret: signature leaves index empty');
-}
-
-async function checkNamedSecretGate(fixture: Fixture): Promise<void> {
-  await fixture.write('.env', 'plain line\n');
-  const listing = await run(fixture, ['--list', '--lines', '.env']);
-  expectStdoutHas(listing, 'lines: withheld', 'lines secret: named file withheld from listing');
-  expectStdoutLacks(listing, 'plain line', 'lines secret: named file content withheld');
-
-  const named = await run(fixture, ['--lines', '.env', '7']);
-  expectExitStatus(named, 1, 'lines secret: named file gate rc');
-  expectStderrHas(named, 'no part staged', 'lines secret: named file warning');
-  await expectIndexEmpty(fixture, 'lines secret: named file leaves index empty');
 }
 
 async function seedLinesCli(fixture: Fixture): Promise<void> {
@@ -239,7 +206,11 @@ async function checkFirstUntrackedStage(fixture: Fixture): Promise<void> {
 async function checkSecondUntrackedStage(fixture: Fixture): Promise<void> {
   const relist = await run(fixture, ['--list', '--lines', 'new.txt']);
   expectExitStatus(relist, 0, 'lines untracked: re-list rc');
-  expectStdoutHas(relist, '  6  +test line', 'lines untracked: numbers reflect current diff');
+  expectStdoutMatch(
+    relist,
+    /  6  [0-9a-f]{8}  \+test line/,
+    'lines untracked: numbers reflect current diff',
+  );
 
   const second = await run(fixture, ['--lines', 'new.txt', '6']);
   expectExitStatus(second, 0, 'lines untracked: second reason rc');
@@ -257,33 +228,40 @@ async function checkMultipleLineRanges(fixture: Fixture): Promise<void> {
   expectStdoutHas(result, 'staged 2 line range(s) from f.txt', 'lines ranges: report');
 }
 
-async function seedLinesRedaction(fixture: Fixture): Promise<void> {
-  await fixture.write('f.txt', 'a\nb\nc\n');
+async function seedStableIds(fixture: Fixture): Promise<void> {
+  await fixture.write('f.txt', 'a\nb\nc\nd\n');
   await fixture.commit();
-  await fixture.write('f.txt', 'a\nAPI_KEY=fixtureOnlyValue123\nc\n');
-  await fixture.write('token.txt', 'ghp_abcdefghijklmnopqrstuvwxyz0123456789\n');
+  await fixture.write('f.txt', 'a\nB\nc\nD\n');
 }
 
-async function checkRedactedListing(fixture: Fixture): Promise<void> {
-  const result = await run(fixture, ['--list', '--lines', 'f.txt']);
-  expectExitStatus(result, 0, 'lines redaction: list rc');
-  expectStdoutHas(result, '  7  +[REDACTED]', 'lines redaction: numbered redacted line');
-  expectStdoutLacks(result, 'fixtureOnlyValue123', 'lines redaction: value withheld');
+async function checkStableIdsAcrossStaging(fixture: Fixture): Promise<void> {
+  const listing = await run(fixture, ['--list', '--lines', 'f.txt']);
+  expectExitStatus(listing, 0, 'lines IDs: list rc');
+  const first = /  7  (?<id>[0-9a-f]{8})  \+B/.exec(listing.stdout)?.groups?.id;
+  const second = / 10  (?<id>[0-9a-f]{8})  \+D/.exec(listing.stdout)?.groups?.id;
+  if (first === undefined || second === undefined)
+    throw new Error('stable IDs missing from listing');
+
+  const stagedFirst = await run(fixture, ['--lines', 'f.txt', first]);
+  expectExitStatus(stagedFirst, 0, 'lines IDs: first ID stages rc');
+  await expectIndexDiff(fixture, '+B', 'lines IDs: first ID staged');
+  await expectNoIndexDiff(fixture, '+D', 'lines IDs: second line not staged');
+  await fixture.git(['commit', '-q', '-m', 'test: first line']);
+
+  const relist = await run(fixture, ['--list', '--lines', 'f.txt']);
+  expectExitStatus(relist, 0, 'lines IDs: re-list rc');
+  expect(relist.stdout, 'lines IDs: stable ID unchanged').toContain(second);
+
+  const stagedSecond = await run(fixture, ['--lines', 'f.txt', second]);
+  expectExitStatus(stagedSecond, 0, 'lines IDs: second ID stages rc');
+  await expectIndexDiff(fixture, '+D', 'lines IDs: second ID staged');
+  await expectUnstagedDiff(fixture, '-b', 'lines IDs: unselected line still unstaged');
 }
 
-async function checkWithheldSignedPath(fixture: Fixture): Promise<void> {
-  const result = await run(fixture, ['--list', '--lines', 'token.txt']);
-  expectExitStatus(result, 0, 'lines redaction: signed file list rc');
-  expectStdoutHas(
-    result,
-    'lines: withheld (secret-bearing path)',
-    'lines redaction: signed file withheld',
-  );
-  expectStdoutLacks(
-    result,
-    'abcdefghijklmnopqrstuvwxyz0123456789',
-    'lines redaction: signed value withheld',
-  );
+async function checkInvalidLineId(fixture: Fixture): Promise<void> {
+  const missing = await run(fixture, ['--lines', 'f.txt', 'deadbeef']);
+  expectExitStatus(missing, 1, 'lines IDs: unknown ID rc');
+  expectStderrHas(missing, 'not in the current diff', 'lines IDs: unknown ID message');
 }
 
 async function seedLinesFileTypes(fixture: Fixture): Promise<void> {
@@ -333,16 +311,6 @@ describe('lines mode', () => {
     });
   });
 
-  it('gates secret content and secret-bearing paths', async () => {
-    expect.hasAssertions();
-    await withFixture(async (fixture) => {
-      await seedLinesSecretGate(fixture);
-      await checkHeuristicSecretGate(fixture);
-      await checkSignatureSecretGate(fixture);
-      await checkNamedSecretGate(fixture);
-    });
-  });
-
   it('parses flags and selectors', async () => {
     expect.hasAssertions();
     await withFixture(async (fixture) => {
@@ -362,12 +330,12 @@ describe('lines mode', () => {
     });
   });
 
-  it('redacts detected secrets and withholds secret-bearing paths', async () => {
+  it('stages lines by stable IDs across commits', async () => {
     expect.hasAssertions();
     await withFixture(async (fixture) => {
-      await seedLinesRedaction(fixture);
-      await checkRedactedListing(fixture);
-      await checkWithheldSignedPath(fixture);
+      await seedStableIds(fixture);
+      await checkStableIdsAcrossStaging(fixture);
+      await checkInvalidLineId(fixture);
     });
   });
 

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { PROG } from './config.ts';
 import { listLines } from './diff.ts';
 import { repoRoot } from './git.ts';
+import { checkSubject } from './message.ts';
 import { die } from './output.ts';
 import { reviewChanges, showReviewDiff } from './review.ts';
 import { stageHunks, stageLines, stagePaths } from './stage.ts';
@@ -19,6 +20,7 @@ interface Flags {
   dryRun: boolean;
   review: boolean;
   staged: boolean;
+  checkMessage?: string;
   positional: string[];
 }
 
@@ -65,7 +67,7 @@ function writeStderr(text: string): Promise<void> {
   return writeStream(process.stderr, text);
 }
 
-const USAGE_TEXT = `Usage: ${PROG} [options] <path>...\n       ${PROG} --list <file>\n       ${PROG} --hunks <file> [hunk...]\n       ${PROG} --list --lines <file>\n       ${PROG} --lines <file> N[-M]...\n\nStage paths whole, like git add, selected hunks of one file, or selected\npatch-file line ranges of one file.\nDiffs printed by this script are redacted: lines matching a credential\nsignature or holding a long opaque value are shown as '[REDACTED]', and\nsecret-named files are never printed.\nThe --review mode applies the same filter to the whole working tree.\n\nWithout selectors, each path is staged whole, including content, mode,\ndeletion, rename, binary, and symlink changes. With numeric selectors after\none file, only those hunks are staged; with --lines and numeric patch-line\nselectors, only those lines are staged. Stage other whole paths in a\nseparate call. Mode changes stay unstaged. Symlinks are always staged\nwhole. Directories and submodule paths are refused; pass files or use\nplain git add.\n\nOptions:\n  -l, --list          List hunks of one file and exit.\n  -a, --all           Stage every hunk of one file (content only).\n  -H, --hunks         Force hunk mode: <file> [hunk...].\n      --lines         Line mode: with --list, show numbered redacted patch\n                      lines; otherwise stage patch lines N or N-M. Uses a\n                      zero-context diff and applies to the index only.\n  -P, --paths         Force whole-path mode: <path>...\n  -c, --context N     Context lines per hunk (default: 0).\n  -n, --dry-run       Print what would be staged; change nothing.\n  -r, --review        Read-only: print redacted status and diffs; stage nothing.\n      --staged        With --review, show only the index diff.\n  -h, --help          Show this help.\n\nExamples:\n  ${PROG} src/cart.js                 stage the whole file\n  ${PROG} src/a.js src/b.js           stage both whole\n  ${PROG} src/cart.js 1 3             stage hunks 1 and 3\n  ${PROG} --list src/cart.js          show hunks (values redacted)\n  ${PROG} --review                    inspect all changes without raw values\n  ${PROG} --review --staged           inspect only the index\n  ${PROG} --all src/cart.js           all hunks, content only\n  ${PROG} old.js new.js               stage a move\n  ${PROG} --list --lines src/cart.js  show numbered patch lines\n  ${PROG} --lines src/cart.js 7 10    stage patch lines 7 and 10\n\nLine numbers are positions in the zero-context patch printed by\n'--list --lines', not source line numbers. They shift after every staging\nchange, so re-run --list --lines before each commit. --lines cannot be\ncombined with --context, --hunks, --all, --paths, or --review. A path with a\nsecret filename, a content finding, or an opaque value in the selected diff\nis refused; no part of it is staged.\n\nSecret false positives:\n  Put .secret-ignore at the repository root (the directory printed by\n  'git rev-parse --show-toplevel'), not inside the skill folder. Write one\n  extended regular expression per line; blank lines and lines starting with\n  # are ignored. Patterns match the finding text 'path:line (label)'; use\n  ^ and $ to pin a finding. A trailing CR is tolerated.\n\n  Example .secret-ignore:\n      # Reviewed documentation DSN\n      ^docs/dsn\\.md:[0-9]+ \\(database credential URL\\)$\n      ^tests/fixtures/aws\\.txt:1 \\(AWS access key\\)$\n\n  It suppresses content findings only. It cannot suppress filename findings\n  such as .env or key.pem, and it does not disable line-level [REDACTED].\n`;
+const USAGE_TEXT = `Usage: ${PROG} [options] <path>...\n       ${PROG} --list <file>\n       ${PROG} --hunks <file> [hunk...]\n       ${PROG} --list --lines <file>\n       ${PROG} --lines <file> ID...\n       ${PROG} --check-message <subject>\n\nStage paths whole, like git add, selected hunks of one file, or selected\npatch-file line ranges of one file. Check a proposed commit subject before\ncommitting it.\n\nWithout selectors, each path is staged whole, including content, mode,\ndeletion, rename, binary, and symlink changes. With numeric selectors after\none file, only those hunks are staged; with --lines and stable line IDs or\nnumeric patch-line selectors, only those lines are staged. Stage other whole\npaths in a separate call. Mode changes stay unstaged. Symlinks are always\nstaged whole. Directories and submodule paths are refused; pass files or use\nplain git add.\n\nOptions:\n  -l, --list          List hunks of one file and exit.\n  -a, --all           Stage every hunk of one file (content only).\n  -H, --hunks         Force hunk mode: <file> [hunk...].\n      --lines         Line mode: with --list, show numbered patch lines with\n                      stable IDs; otherwise stage lines by ID or N-M. Uses a\n                      zero-context diff and applies to the index only.\n  -P, --paths         Force whole-path mode: <path>...\n  -c, --context N     Context lines per hunk (default: 0).\n  -n, --dry-run       Print what would be staged; change nothing.\n  -r, --review        Read-only: print status and diffs; stage nothing.\n      --staged        With --review, show only the index diff.\n      --check-message Check one commit subject: 72 characters or fewer, no\n                      'and'; exits non-zero with a reason on failure.\n  -h, --help          Show this help.\n\nExamples:\n  ${PROG} src/cart.js                 stage the whole file\n  ${PROG} src/a.js src/b.js           stage both whole\n  ${PROG} src/cart.js 1 3             stage hunks 1 and 3\n  ${PROG} --list src/cart.js          show hunks\n  ${PROG} --review                    inspect all changes\n  ${PROG} --review --staged           inspect only the index\n  ${PROG} --all src/cart.js           all hunks, content only\n  ${PROG} old.js new.js               stage a move\n  ${PROG} --list --lines src/cart.js  show patch lines and stable IDs\n  ${PROG} --lines src/cart.js 7 10    stage patch lines 7 and 10\n  ${PROG} --lines src/cart.js 3f9a1c02 stage lines by stable ID\n  ${PROG} --check-message 'fix(api): return 404 for missing users'\n\nStable IDs are 8-character hashes of changed diff lines, printed by\n'--list --lines' beside their current patch position. Unlike position\nnumbers, they stay valid after other lines or hunks are staged, so you do\nnot have to re-list before each commit. Numeric positions still refer to the\ncurrent zero-context patch and shift after every staging change; re-run\n--list --lines when using numbers. --lines cannot be combined with --context,\n--hunks, --all, --paths, or --review. Identical duplicate lines get #2, #3\nsuffixes in patch order.\n`;
 
 export function usageText(): string {
   return USAGE_TEXT;
@@ -106,14 +108,18 @@ function appendPositional(flags: Flags, arg: string, index: number): number {
   flags.positional.push(arg);
   return index;
 }
+function consumeCheckMessage(argv: readonly string[], index: number, flags: Flags): number {
+  if (index + 1 >= argv.length) die('--check-message requires a subject');
+  flags.checkMessage = argv[index + 1];
+  return index + 1;
+}
 function consumeArg(argv: readonly string[], index: number, flags: Flags): ConsumeResult {
   const arg = argv[index];
   if (arg === '--') return appendAllPositionals(argv, index, flags);
   if (arg === '-h' || arg === '--help') return 'help';
   if (arg === '-c' || arg === '--context') return consumeContext(argv, index, flags, arg);
-  if (arg.startsWith('--context=')) {
-    return setContext(flags, arg.slice('--context='.length), index);
-  }
+  if (arg === '--check-message') return consumeCheckMessage(argv, index, flags);
+  if (arg.startsWith('--context=')) return setContext(flags, arg.slice('--context='.length), index);
   const flag = BOOLEAN_FLAGS.get(arg);
   if (flag !== undefined) return setBooleanFlag(flags, flag, index);
   return appendPositional(flags, arg, index);
@@ -284,6 +290,9 @@ async function runNormal(flags: Flags, cwd: string): Promise<number> {
 function execute(argv: readonly string[], cwd: string): Promise<number> {
   const { flags, help } = parseArgs(argv);
   if (help) return showHelp();
+  if (flags.checkMessage !== undefined) {
+    return Promise.resolve(checkSubject(flags.checkMessage));
+  }
   if (flags.review) return runReview(flags, cwd);
   return runNormal(flags, cwd);
 }

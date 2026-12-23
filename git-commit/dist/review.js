@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { pathDiffToFile } from './diff.js';
 import { repoRoot, runGit } from './git.js';
 import { out } from './output.js';
-import { isSensitivePath, redactDiff, reportSecretFiles, scanSecretsFile } from './secrets.js';
 import { makeTempDir } from './temp.js';
 const DIFF_OPTIONS = [
     '--no-color',
@@ -36,9 +35,6 @@ async function sortedUnique(groups) {
     await once(child, 'close');
     return splitNames(chunks.join(''));
 }
-function exclusionPathspecs(paths) {
-    return paths.map((rel) => `:(exclude,literal)${rel}`);
-}
 function reviewContext(root, tmpDir) {
     return { repoRoot: root, tmpDir, context: 0, dryRun: false, list: false, staged: false };
 }
@@ -54,11 +50,8 @@ async function readReviewPaths(root) {
     ]);
     return { paths: await sortedUnique([cached, unstaged, untracked]), untracked };
 }
-function sensitivePaths(root, paths) {
-    return paths.filter((rel) => isSensitivePath(rel, root));
-}
-async function writeReviewDiff(root, file, stagedOnly, excludes) {
-    const args = ['diff', ...(stagedOnly ? ['--cached'] : []), ...DIFF_OPTIONS, '--', ...excludes];
+async function writeReviewDiff(root, file, stagedOnly) {
+    const args = ['diff', ...(stagedOnly ? ['--cached'] : []), ...DIFF_OPTIONS];
     const result = await runGit(args, root);
     await writeFile(file, result.stdout);
 }
@@ -69,13 +62,7 @@ async function showReviewDiffFile(file, title, noun) {
         out(`no ${noun}`);
         return;
     }
-    scanSecretsFile(file, 'all paths');
-    process.stdout.write(redactDiff(text));
-}
-function reportReview(root, paths, secretPaths) {
-    reportSecretFiles(root, paths);
-    if (secretPaths.length > 0)
-        out(`withheld paths: ${secretPaths.join(' ')}`);
+    process.stdout.write(text);
 }
 async function reviewStatus(root) {
     out('status:');
@@ -84,17 +71,11 @@ async function reviewStatus(root) {
     out('');
 }
 async function showUntrackedFile(root, ctx, diffFile, rel) {
-    if (isSensitivePath(rel, root)) {
-        out(`${rel}: content withheld`);
-        return;
-    }
     out(`${rel}:`);
     await pathDiffToFile(ctx, rel, diffFile);
     const text = await readFile(diffFile, 'utf8');
-    if (text.length > 0) {
-        scanSecretsFile(diffFile, rel);
-        process.stdout.write(redactDiff(text));
-    }
+    if (text.length > 0)
+        process.stdout.write(text);
 }
 async function showUntrackedFiles(root, tmpDir, paths) {
     out('');
@@ -108,29 +89,23 @@ async function showUntrackedFiles(root, tmpDir, paths) {
     for (const rel of paths)
         await showUntrackedFile(root, ctx, diffFile, rel);
 }
-async function showStagedAndUnstagedDiffs(root, diffFile, excludes) {
-    await writeReviewDiff(root, diffFile, true, excludes);
+async function showStagedAndUnstagedDiffs(root, diffFile) {
+    await writeReviewDiff(root, diffFile, true);
     await showReviewDiffFile(diffFile, 'staged diff:', 'staged changes');
     out('');
-    await writeReviewDiff(root, diffFile, false, excludes);
+    await writeReviewDiff(root, diffFile, false);
     await showReviewDiffFile(diffFile, 'unstaged diff:', 'unstaged changes');
 }
 async function showStagedReview(root, tmpDir) {
-    const paths = await readNames(root, ['diff', '--cached', '--name-only']);
-    const secretPaths = sensitivePaths(root, paths);
-    reportReview(root, paths, secretPaths);
     const diffFile = join(tmpDir, 'review.patch');
-    await writeReviewDiff(root, diffFile, true, exclusionPathspecs(secretPaths));
+    await writeReviewDiff(root, diffFile, true);
     await showReviewDiffFile(diffFile, 'staged diff:', 'staged changes');
 }
 async function showFullReview(root, tmpDir) {
-    const { paths, untracked } = await readReviewPaths(root);
-    const secretPaths = sensitivePaths(root, paths);
-    const excludes = exclusionPathspecs(secretPaths);
-    reportReview(root, paths, secretPaths);
+    const { untracked } = await readReviewPaths(root);
     await reviewStatus(root);
     const diffFile = join(tmpDir, 'review.patch');
-    await showStagedAndUnstagedDiffs(root, diffFile, excludes);
+    await showStagedAndUnstagedDiffs(root, diffFile);
     await showUntrackedFiles(root, tmpDir, untracked);
 }
 export async function showReviewDiff(cwd) {

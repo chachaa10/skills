@@ -2,6 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { gitStatus, repoRoot } from './git.ts';
+import { isLineId, resolveLineIds } from './line-ids.ts';
 import { die } from './output.ts';
 import type { LineRange, LineSelection, RunContext, Selection } from './types.ts';
 
@@ -21,10 +22,6 @@ function splitLines(text: string): string[] {
   const lines = text.split('\n');
   if (lines.at(-1) === '') lines.pop();
   return lines;
-}
-
-function countNewlines(text: string): number {
-  return text.split('\n').length - 1;
 }
 
 function applyOptions(context: number): string[] {
@@ -224,17 +221,20 @@ export async function buildLineSelection(
   if (selectors.length === 0) {
     die('no line ranges selected; pass patch line numbers or use --list --lines');
   }
-  const total = countNewlines(await readFile(diffFile, 'utf8'));
+  const rawLines = splitLines(await readFile(diffFile, 'utf8'));
+  const total = rawLines.length;
   const selection: LineSelection = [];
   selectors.forEach((selector) => {
-    selection.push(parseLineRange(selector, total));
+    if (!isLineId(selector)) selection.push(parseLineRange(selector, total));
   });
+  for (const position of resolveLineIds(rawLines, selectors)) {
+    selection.push({ start: position, end: position });
+  }
   return selection;
 }
 
 export async function buildLinePatch(
   ctx: RunContext,
-  _rel: string,
   lines: LineSelection,
   diffFile: string,
 ): Promise<void> {

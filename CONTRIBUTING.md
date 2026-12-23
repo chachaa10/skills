@@ -1,12 +1,11 @@
 # Contributing
 
-Focused fixes, regression tests, documentation improvements, and new high-confidence secret signatures are welcome.
+Focused fixes, regression tests, and documentation improvements are welcome.
 
 ## Ground rules
 
 - Keep workflow guidance in `git-commit/SKILL.md` and implementation details in `git-commit/bin/git-add-hunks.js`, `git-commit/src/`, and the committed `git-commit/dist/`. The TypeScript source in `git-commit/src/` is the source of truth for behavior.
 - Add a regression test in `git-commit/test/` for every behavior change.
-- New secret signatures must be provider-specific. Placeholder values such as `ghp_xxxx`, `your-token-here`, and documentation-style DSNs must remain clean.
 - Use fake, mixed-character fixtures. Never commit real credentials.
 
 ## Development setup
@@ -33,7 +32,7 @@ Dev scripts:
 
 ## Proposing a change
 
-For behavior changes or new signatures, open an issue first with the current output, the expected output, and a minimal fixture. Keep each pull request focused on one reason and describe the user-visible result, including any false-positive tradeoff.
+For behavior changes, open an issue first with the current output, the expected output, and a minimal fixture. Keep each pull request focused on one reason and describe the user-visible result.
 
 ## Commits and pull requests
 

@@ -24,17 +24,17 @@ Use the stager to split a file by hunk. Re-run `bin/git-add-hunks.js --list <pat
 
 For a line-level split inside one hunk, use the stager's line mode:
 
-1. `bin/git-add-hunks.js --list --lines <path>` — redacted patch with patch-file line numbers (zero context).
-2. `bin/git-add-hunks.js --lines <path> N[-M]...` — stage those patch lines; the stager restores the hunk header, applies to the index with `--recount --unidiff-zero`, and keeps its patch files in a temp dir it removes. Selecting only the `+` line stages an insertion; only the `-` line stages a deletion.
-3. Re-run `bin/git-add-hunks.js --list --lines <path>` after each commit; numbers are relative to the current unstaged diff.
+1. `bin/git-add-hunks.js --list --lines <path>` — patch lines with their current position and a stable 8-character ID (zero context).
+2. `bin/git-add-hunks.js --lines <path> <ID>...` — stage those changed lines; the stager resolves IDs against the current diff, restores the hunk header, applies to the index with `--recount --unidiff-zero`, and removes its temp patch files. Selecting only the `+` line stages an insertion; only the `-` line stages a deletion.
+3. Numeric `N[-M]` selectors still stage patch positions and shift after every staging change; re-run `--list --lines` when using numbers. Identical duplicate lines get `#2`, `#3` suffixes in patch order, so stage all duplicates of one line together when possible.
 
-The stager stages no part of a path with a secret report — a secret-named file, a content signature, or an opaque value in the selected diff — and warns instead.
+After two failed attempts to split the same file, stop splitting: commit the biggest clean piece and report the rest with the reason.
 
-**Manual patch method** — fallback only for a split the stager cannot express, and only when the redacted review reported no secret for that path. Save the diff outside the repo, choose line ranges in the patch file, trim it without printing it, and apply it to the index only:
+**Manual patch method** — fallback only for a split the stager cannot express. Save the diff outside the repo, choose line ranges in the patch file, trim it, and apply it to the index only:
 
 1. `git diff -U0 --inter-hunk-context=0 <path> > /tmp/p.patch`
 2. `awk 'NR>=A && NR<=B' /tmp/p.patch > /tmp/p.selected.patch` (include the `@@` hunk header)
 3. `git apply --cached --recount --unidiff-zero /tmp/p.selected.patch`
 4. `rm -f -- /tmp/p.patch /tmp/p.selected.patch`
 
-Keep both patch files out of the conversation. `--recount` repairs hunk counts that go stale after trimming. If the path has a secret report, stage no part of it and warn instead.
+Keep both patch files out of the conversation. `--recount` repairs hunk counts that go stale after trimming.

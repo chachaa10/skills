@@ -1,11 +1,10 @@
 import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PROG } from './config.js';
 import { checkDiffShape, listHunks, makeDiff, pathDiffToFile, warnBinary, warnModeChange, } from './diff.js';
 import { gitStatus } from './git.js';
 import { die, out, warn } from './output.js';
 import { refuseLineSymlink, resolvePath } from './paths.js';
-import { gateLineSecrets, isSensitivePath, printRedactedDiff, redactDiff, reportSecretFiles, scanSecretsFile, } from './secrets.js';
 import { applyPatch, buildLinePatch, buildLineSelection, buildPatch, buildSelection, checkPatch, } from './selectors.js';
 function readText(file) {
     return readFile(file, 'utf8');
@@ -34,16 +33,14 @@ async function resolvePaths(ctx, paths) {
 async function checkPathDiff(ctx, rel, checkDiff) {
     await pathDiffToFile(ctx, rel, checkDiff);
     const diffText = await readText(checkDiff);
-    if (diffText.length > 0) {
-        scanSecretsFile(checkDiff, rel);
+    if (diffText.length > 0)
         await warnBinary(checkDiff, rel);
-    }
     return diffText;
 }
 function reportDryRunPath(rel, diffText) {
     out(`path: ${rel}`);
     if (diffText.length > 0)
-        printRedactedDiff(diffText, rel);
+        process.stdout.write(diffText);
     else
         out('  (no changes)');
 }
@@ -60,7 +57,6 @@ async function addPaths(ctx, rels, changed) {
 export async function stagePaths(ctx, paths) {
     const rels = await resolvePaths(ctx, paths);
     const checkDiff = join(ctx.tmpDir, 'check.patch');
-    reportSecretFiles(ctx.repoRoot, rels);
     let changed = 0;
     for (const rel of rels) {
         const diffText = await checkPathDiff(ctx, rel, checkDiff);
@@ -75,7 +71,6 @@ export async function stagePaths(ctx, paths) {
 }
 async function resolveHunkPath(ctx, rel) {
     const inputRel = await resolvePath(process.cwd(), ctx.repoRoot, rel);
-    reportSecretFiles(ctx.repoRoot, [inputRel]);
     refuseLineSymlink(ctx.repoRoot, inputRel);
     return inputRel;
 }
@@ -89,37 +84,29 @@ async function prepareHunkDiff(ctx, inputRel, diffFile) {
     await warnModeChange(diffFile, inputRel);
     return { tracked, hunkCount };
 }
-async function writeRedactedListing(ctx, rel, diffFile, listFile) {
-    const text = await readText(diffFile);
-    const redacted = isSensitivePath(rel, ctx.repoRoot)
-        ? '[content withheld from secret-bearing file]\n'
-        : redactDiff(text);
-    await writeFile(listFile, withNewline(redacted), 'utf8');
+async function writeListing(diffFile, listFile) {
+    await writeFile(listFile, withNewline(await readText(diffFile)), 'utf8');
 }
-async function listHunkSelection(ctx, inputRel, diffFile, hunkCount, tracked) {
+async function listHunkSelection(inputRel, diffFile, hunkCount, tracked) {
     if (!tracked) {
         warn('untracked file: one hunk covers every added line; use the patch method to stage part of it');
     }
     out(`file: ${inputRel}`);
     out(`hunks: ${hunkCount}`);
-    const listFile = join(ctx.tmpDir, 'list.redacted');
-    await writeRedactedListing(ctx, inputRel, diffFile, listFile);
+    const listFile = join(dirname(diffFile), 'list.txt');
+    await writeListing(diffFile, listFile);
     await listHunks(listFile);
 }
 async function applyHunkSelection(ctx, inputRel, selectors, opts, diffFile, patchFile) {
     const selection = await buildSelection(diffFile, selectors, opts.selectAll);
-    await writeHunkPatch(selection, diffFile, patchFile, inputRel);
+    await buildPatch(diffFile, selection, patchFile);
     if (opts.dryRun) {
         await checkPatch(patchFile, ctx);
-        printRedactedDiff(await readText(patchFile), inputRel);
+        process.stdout.write(await readText(patchFile));
         return;
     }
     await applyPatch(patchFile, ctx);
     out(`staged ${await countHunks(patchFile)} hunk(s) from ${inputRel}`);
-}
-async function writeHunkPatch(selection, diffFile, patchFile, inputRel) {
-    await buildPatch(diffFile, selection, patchFile);
-    scanSecretsFile(patchFile, inputRel);
 }
 export async function stageHunks(ctx, rel, selectors, opts) {
     const inputRel = await resolveHunkPath(ctx, rel);
@@ -127,7 +114,7 @@ export async function stageHunks(ctx, rel, selectors, opts) {
     const patchFile = join(ctx.tmpDir, 'selected.patch');
     const { tracked, hunkCount } = await prepareHunkDiff(ctx, inputRel, diffFile);
     if (opts.listOnly) {
-        await listHunkSelection(ctx, inputRel, diffFile, hunkCount, tracked);
+        await listHunkSelection(inputRel, diffFile, hunkCount, tracked);
         return;
     }
     await applyHunkSelection(ctx, inputRel, selectors, opts, diffFile, patchFile);
@@ -135,7 +122,6 @@ export async function stageHunks(ctx, rel, selectors, opts) {
 async function resolveLinePath(ctx, rel) {
     const inputRel = await resolvePath(process.cwd(), ctx.repoRoot, rel);
     refuseLineSymlink(ctx.repoRoot, inputRel);
-    reportSecretFiles(ctx.repoRoot, [inputRel]);
     return inputRel;
 }
 async function prepareLineDiff(ctx, inputRel, diffFile) {
@@ -144,14 +130,12 @@ async function prepareLineDiff(ctx, inputRel, diffFile) {
     await warnModeChange(diffFile, inputRel);
     await warnBinary(diffFile, inputRel);
 }
-async function applyLineSelection(ctx, lineCtx, inputRel, lines, diffFile, patchFile) {
+async function applyLineSelection(lineCtx, inputRel, lines, diffFile, patchFile) {
     const selection = await buildLineSelection(diffFile, lines);
-    await buildLinePatch(lineCtx, inputRel, selection, diffFile);
-    gateLineSecrets(inputRel, patchFile, ctx.repoRoot);
-    scanSecretsFile(patchFile, inputRel);
-    if (ctx.dryRun) {
+    await buildLinePatch(lineCtx, selection, diffFile);
+    if (lineCtx.dryRun) {
         await checkPatch(patchFile, lineCtx);
-        printRedactedDiff(await readText(patchFile), inputRel);
+        process.stdout.write(await readText(patchFile));
         return;
     }
     await applyPatch(patchFile, lineCtx);
@@ -163,5 +147,5 @@ export async function stageLines(ctx, rel, lines) {
     const patchFile = join(ctx.tmpDir, 'selected.patch');
     const lineCtx = { ...ctx, context: 0 };
     await prepareLineDiff(lineCtx, inputRel, diffFile);
-    await applyLineSelection(ctx, lineCtx, inputRel, lines, diffFile, patchFile);
+    await applyLineSelection(lineCtx, inputRel, lines, diffFile, patchFile);
 }

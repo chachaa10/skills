@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { gitStatus, repoRoot } from './git.js';
+import { isLineId, resolveLineIds } from './line-ids.js';
 import { die } from './output.js';
 const HUNK_HEADER = '@@';
 const MODE_PREFIXES = ['old mode ', 'new mode '];
@@ -13,9 +14,6 @@ function splitLines(text) {
     if (lines.at(-1) === '')
         lines.pop();
     return lines;
-}
-function countNewlines(text) {
-    return text.split('\n').length - 1;
 }
 function applyOptions(context) {
     const options = ['--cached', '--recount'];
@@ -185,14 +183,19 @@ export async function buildLineSelection(diffFile, selectors) {
     if (selectors.length === 0) {
         die('no line ranges selected; pass patch line numbers or use --list --lines');
     }
-    const total = countNewlines(await readFile(diffFile, 'utf8'));
+    const rawLines = splitLines(await readFile(diffFile, 'utf8'));
+    const total = rawLines.length;
     const selection = [];
     selectors.forEach((selector) => {
-        selection.push(parseLineRange(selector, total));
+        if (!isLineId(selector))
+            selection.push(parseLineRange(selector, total));
     });
+    for (const position of resolveLineIds(rawLines, selectors)) {
+        selection.push({ start: position, end: position });
+    }
     return selection;
 }
-export async function buildLinePatch(ctx, _rel, lines, diffFile) {
+export async function buildLinePatch(ctx, lines, diffFile) {
     const patchLines = linePatchLines(await readLines(diffFile), lines);
     const patchText = patchLines.length > 0 ? `${patchLines.join('\n')}\n` : '';
     await writeFile(join(ctx.tmpDir, 'selected.patch'), patchText, 'utf8');

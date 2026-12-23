@@ -23,7 +23,7 @@ I aim to acknowledge reports within seven days and will coordinate disclosure be
 In scope:
 
 - `git-commit/SKILL.md` instructions that could lead to unsafe Git actions.
-- `git-commit/bin/git-add-hunks.js`, `git-commit/src/`, and committed `git-commit/dist/` staging behavior, secret checks, diff redaction, and `.secret-ignore` handling.
+- `git-commit/bin/git-add-hunks.js`, `git-commit/src/`, and committed `git-commit/dist/` staging behavior and path handling.
 
 Out of scope:
 
@@ -35,8 +35,4 @@ Out of scope:
 
 This skill runs with the agent's permissions and needs Node.js 24.12+; users need no install or build step. Review the source before installing or updating.
 
-The stager checks every staged path for secret-like filenames and high-confidence content signatures. Findings are reported without values as `path:line (label)`; staging is not blocked, so the agent must leave a reported secret unstaged.
-
-Printed diffs are sanitized: lines matching `SECRET_RE` or a content signature, or holding a long opaque token (including a credential-ish assignment), become `[REDACTED]`; files with a secret name or non-allowlisted content finding are withheld entirely. The skill documents `git-commit/bin/git-add-hunks.js --review` as the only way to inspect changes, so raw diff and untracked-file contents do not enter the conversation.
-
-A repo-root `.secret-ignore` can suppress content findings by `path:line (label)`, including whole-file withholding for that finding. It cannot suppress name-based findings such as `.env` or `key.pem`, or the line-level redaction. The format and anchored examples are in the README's False positives section. If a credential is committed or pushed, rotate it first, then purge history.
+The stager resolves exact paths inside the repository and refuses symlinks, directories, nested repositories, and paths with unresolved conflicts in hunk and line modes. It does not scan or redact credential values; `SKILL.md` excludes credential-named paths from normal commits by default, and the agent reviews diffs through `git-commit/bin/git-add-hunks.js --review`. If a credential is committed or pushed, rotate it first, then purge history.

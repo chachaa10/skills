@@ -28,8 +28,3 @@ export interface LineRange {
 }
 
 export type LineSelection = LineRange[];
-
-export interface SecretPatterns {
-  secretRe: RegExp;
-  redactRe: RegExp;
-}
