@@ -93,7 +93,8 @@ blood test
 blood check
 blood lint
 blood build bach.main -o git-commit/bin/bach
-./scripts/check-bin.sh
+blood run scripts/check_bin.blood -- --update
+blood run scripts/check_bin.blood
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules.

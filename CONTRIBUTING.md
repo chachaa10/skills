@@ -27,8 +27,11 @@ Development commands:
 | `blood check` | Incremental type, ownership and lint checks |
 | `blood lint` | Enforce Blood lint rules (see `blood-lint.json`) |
 | `blood build bach.main -o git-commit/bin/bach` | Rebuild the committed binary |
+| `blood run scripts/check_bin.blood -- --update` | Refresh `git-commit/bin/bach.fingerprint` after rebuilding the binary |
 | `BLOOD_NO_VERDICT_CACHE=1 blood test` | Run every test without cached verdicts |
-| `./scripts/check-bin.sh` | Verify the committed binary is fresh |
+| `blood run scripts/check_bin.blood` | Verify sources match the fingerprint and the binary compiles and runs |
+
+Blood is pre-alpha and compiled binaries embed store-dependent metadata, so CI verifies the source fingerprint plus a fresh build/smoke test rather than byte equality.
 
 ## Proposing a change
 

@@ -1,0 +1,107 @@
+/// Verifies the committed bach binary is built from the current Blood sources.
+/// Blood is pre-alpha: compiled binaries embed store-dependent metadata, so
+/// freshness is checked against a fingerprint of the sources and pinned lock.
+namespace bach_check
+
+fn sources() -> Vec<str> {
+    [
+    "blood-lint.json"
+    "blood/package.blood"
+    "blood/src/cli.blood"
+    "blood/src/diff.blood"
+    "blood/src/fallback.blood"
+    "blood/src/main.blood"
+    "blood/src/model.blood"
+    "blood/src/notes.blood"
+    "blood/src/patch.blood"
+    "blood/src/paths.blood"
+    "blood/src/stage.blood"
+    "blood/src/write.blood"
+    "blood/test/integration_tests.blood"
+    "blood/test/model_tests.blood"
+    "blood/test/patch_tests.blood"
+    "package.lock"
+    "workspace.blood"
+    ]
+}
+
+const STAMP: str = "git-commit/bin/bach.fingerprint"
+const BIN: str = "git-commit/bin/bach"
+
+fn hex(data: [u8; 32]) -> str {
+    let table: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    for b in data {
+        out.push_byte(table[b.to_u64() >> 4u64])
+        out.push_byte(table[b.to_u64() & 15u64])
+    }
+    out.to_str() ?? ""
+}
+
+fn fingerprint() -> Option<str> needs { std.sys.Fs } {
+    let h: std.crypto.Sha256 = std.crypto.Sha256.new()
+    for path in sources() {
+        h.update(std.bytes.of_str(path))
+        h.update([0u8])
+        let data: std.bytes.Bytes = try {
+            std.sys.Fs.read_regular_bounded(path, 67_108_864u64)?
+        } catch {
+            _ => return .None
+        }
+        h.update(data.view_of())
+        h.update([0u8])
+    }
+    .Some(hex(h.finish()))
+}
+
+fn run_cmd(program: str, args: [str]) -> bool needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out: std.sys.Output = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        _ => return false
+    }
+    out.status is std.sys.Exit.Code { code } && code == 0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess } {
+        let args: Vec<str> = std.os.args()
+        let fp_opt: Option<str> = fingerprint()
+        let fp: str = match fp_opt {
+            .Some(v) => v,
+            .None => return 1u8,
+        }
+        if args.len() > 0u64 && args[0] == "--update" {
+            try {
+                std.sys.Fs.write(STAMP, std.bytes.of_str("${fp}\n"))?
+            } catch {
+                _ => return 1u8
+            }
+            return 0u8
+        }
+        let saved: str = try {
+            std.sys.Fs.read_text(STAMP)?
+        } catch {
+            _ => ""
+        }
+        if saved.trim() != fp {
+            std.sys.Stdio.eprintln("check-bin: ${BIN} is stale; run: blood build bach.main -o ${BIN} && blood run scripts/check_bin.blood --update")
+            return 1u8
+        }
+        let tmp: str = "git-commit/bin/.bach-check.bin"
+        if !run_cmd("blood", ["build", "bach.main", "-o", tmp.clone()]) {
+            std.sys.Stdio.eprintln("check-bin: blood build failed")
+            return 1u8
+        }
+        let ok: bool = run_cmd(tmp.clone(), ["help"]) && run_cmd(tmp, ["check-message", "chore: verify binary"])
+        let _ = try { std.sys.Fs.remove(tmp)? } catch { _ => () }
+        if !ok {
+            std.sys.Stdio.eprintln("check-bin: built binary failed smoke test")
+            return 1u8
+        }
+        let _ = try { std.sys.Stdio.write_out("check-bin: ${BIN} is fresh\n")? } catch { _ => () }
+        0u8
+    }
+}

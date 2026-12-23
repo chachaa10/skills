@@ -69,7 +69,8 @@ git-commit/
   SKILL.md               # workflow against bin/bach
   bin/bach               # compiled Blood binary (committed, no install step)
   references/            # MESSAGE.md, RECOVERY.md, SPLITTING.md
-scripts/check-bin.sh     # rebuild + compare committed binary
+scripts/check_bin.blood  # source-fingerprint freshness check + build smoke test (Blood)
+git-commit/bin/bach.fingerprint  # committed fingerprint of the sources that produced bin/bach
 ```
 
 ## 5. Core data model (`model.blood`)
@@ -135,7 +136,7 @@ bach help
 
 ## 8. Verification
 
-`blood pkg lock`, `blood check`, `blood test` (12 tests: unit tests plus real-Git integration tests for stable-ID lines, whole paths with untracked/deletions, v3 extended flags + v4 prefix compression, ignored-path refusal, split-index fallback, and stat-cache preservation), `blood lint`, `blood build bach.main -o git-commit/bin/bach`, and `./scripts/check-bin.sh`. Clean-store run: `BLOOD_NO_VERDICT_CACHE=1 blood --db <fresh> test` passes 12/12. Real Git checks: `git diff --cached`, `git status`, `git ls-files -v`, `git fsck`.
+`blood pkg lock`, `blood check`, `blood test` (12 tests: unit tests plus real-Git integration tests for stable-ID lines, whole paths with untracked/deletions, v3 extended flags + v4 prefix compression, ignored-path refusal, split-index fallback, and stat-cache preservation), `blood lint`, `blood build bach.main -o git-commit/bin/bach`, and `blood run scripts/check_bin.blood`. Clean-store run: `BLOOD_NO_VERDICT_CACHE=1 blood --db <fresh> test` passes 12/12. Real Git checks: `git diff --cached`, `git status`, `git ls-files -v`, `git fsck`.
 
 ## 9. Risks / deliberate limits
 

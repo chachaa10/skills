@@ -30,4 +30,4 @@ jobs:
       - name: Build
         run: blood build bach.main -o git-commit/bin/bach
       - name: Verify committed binary
-        run: ./scripts/check-bin.sh
+        run: blood run scripts/check_bin.blood
