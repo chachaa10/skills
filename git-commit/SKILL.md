@@ -15,7 +15,7 @@ Pick the branch before touching the tree:
 
 - **Message only.** When the user asked for a message and nothing else, write it with [`MESSAGE.md`](references/MESSAGE.md) and stop. Run no command that changes the tree.
 - **Amend.** Only when the user asks and the commit is unpushed. Check `git status -sb` and `git log @{u}..`; a pushed commit, or no upstream with no certainty, gets a new commit instead. This is the one case where `git commit --amend` replaces the ref-move rule below.
-- **Commit.** Continue at Preflight. An explicit `push to main` or `commit and push` in this invocation adds step 8.
+- **Commit.** Continue at Survey. An explicit `push to main` or `commit and push` in this invocation adds the push in step 4.
 
 ## Intent
 
@@ -56,7 +56,7 @@ Stop, change nothing, and report when:
   - Use plain `git add` only when `bin/bach` refuses a path (for example a default-excluded or `.gitignore`-ignored path you deliberately want to force). Unstage with `git restore --staged <path>`.
 - **Plain inspection.** Read change content through `bin/bach review` / `bin/bach diff`. `git status`, `--stat`, and `git log` remain available for paths and metadata.
 - **One reason per commit.** A subject needing "and" is two commits. Use bare messages; add attribution lines only when the user or repo history does.
-- **Ref moves through `git commit`**, except Amend and step 8. Keep out `git reset --hard`/`--soft`, `git clean`, `git checkout .`/`-- <file>`/`<branch>`, `git restore` other than `--staged`, `git stash`, `git rm` without `--cached`, `git mv`, `git rebase`, `git cherry-pick`, `git merge`, `git switch`, `git push`.
+- **Ref moves through `git commit`**, except Amend and the push in step 4. Keep out `git reset --hard`/`--soft`, `git clean`, `git checkout .`/`-- <file>`/`<branch>`, `git restore` other than `--staged`, `git stash`, `git rm` without `--cached`, `git mv`, `git rebase`, `git cherry-pick`, `git merge`, `git switch`, `git push`.
 - **Keep hooks, signing, and config as they are.** No `git config`, `--no-gpg-sign`, or `--no-verify`.
 - **No bulk staging.** Keep out `git add -A`/`--all`/`-u`/`.`/`*` and `git commit -a`/`-am`.
 
@@ -64,93 +64,47 @@ Stop, change nothing, and report when:
 
 Each step ends on its check. Start the next only when the check passes.
 
-### 1. Preflight
+### 1. Survey
 
-Run `git rev-parse --is-inside-work-tree`, `git branch --show-current`, `git status`, and `git ls-files -u`.
+Run `git rev-parse --is-inside-work-tree`, `git branch --show-current`, `git status`, `git ls-files -u`, `git log --oneline -n 20`, `git status --short --untracked-files=all`, and `bin/bach review`. Test every stop condition first; note the branch, scope spelling, ticket style, binary paths, and subject voice. Default to Conventional Commits regardless of history. Apply the default exclusions. For a large change, compare `git diff --stat` with `git diff -w --stat` to spot whitespace or line-ending churn.
 
-Check: every stop condition was tested and none fired; the branch is named or permission is stated.
+Check: no stop condition fired, the branch is named or permission is stated, and you can state what changed for every non-excluded path (no untracked file unexamined unless binary).
 
-### 2. Read recent commits
+### 2. Select and plan
 
-Run `git log --oneline -n 20` for scope spelling, subject voice, language, and issue references. Default to Conventional Commits regardless of history.
+If the user named files or said "commit what I staged", that selection is the first commit: keep the staged index as-is, or stage exactly those files with `bin/bach add --paths ...`. Their selection wins over one-reason and exclusions; commit it as one commit. Otherwise clear the index with `git reset` (on an unborn branch, `git rm --cached <path>` file by file; files stay on disk) so each reason can be staged alone.
 
-Check: you can state the scopes and ticket style seen in those subjects, and your planned subjects use the message format in [`MESSAGE.md`](references/MESSAGE.md). When history does not use Conventional Commits, say so in the report.
+For the remaining changes, plan one commit per reason in order: paths or hunks, type, scope. Use [`SPLITTING.md`](references/SPLITTING.md) for the edges: refactors and fixes before features, tests with their code, each commit self-contained, no over-splitting. Reorder or merge if a commit uses something a later commit adds. After two failed attempts to split the same file by line, commit the biggest clean piece and report the rest.
 
-### 3. Survey the changes
+Check: with a selection the index holds exactly it; without one the index is empty and every surveyed path appears in exactly one planned commit or a stated exclusion.
 
-Run `git status --short --untracked-files=all` and `bin/bach review`. The status command gives the exact path list; the review gives status, index/worktree patches, and untracked files. Record binary paths; their contents stay out. Apply the default exclusions to the path list.
-
-For a large change, compare `git diff --stat` with `git diff -w --stat`: a file that changes only without `-w` is whitespace or line-ending churn.
-
-Check: for every non-excluded path in the status command's output, you can state what changed from the review; no untracked file is unexamined unless binary.
-
-### 4. Honor the user's selection
-
-The user can narrow the first commit by naming files or saying "commit what I staged".
-
-- Staged: the index is the first commit; add nothing.
-- Named: stage exactly those files with `bin/bach add --paths ...` and unstage the rest.
-- Neither: if the index is empty there is nothing to unstage; otherwise unstage everything with `git reset`, so each reason can be staged alone.
-
-The user's selection wins over the one-reason rule and the default exclusions; commit it as one commit. On an unborn branch, if `git reset` complains, unstage file by file with `git rm --cached <path>`; files stay on disk.
-
-Check: with a selection, the index holds exactly the selected changed files and is not empty; without one, the index is empty and each reason can be staged alone.
-
-### 5. Plan the commits
-
-List every commit in order: paths or hunks, type, scope. Use [`SPLITTING.md`](references/SPLITTING.md) for the edges. Plan the smallest sensible pieces; no approval question.
-
-Revise the plan for these faults:
-
-- A commit uses something a later commit adds. Reorder, or merge the truly tangled pair.
-- Over-splitting. Keep a function with its only caller and a rename with the imports it forces. Each commit stands and builds on its own.
-
-Limit split attempts: after two failed attempts to split the same file by line, stop splitting, commit the biggest clean piece, and report the rest as left uncommitted with the reason.
-
-Check: every path from step 3 appears in exactly one planned commit or a stated exclusion.
-
-### 6. Commit one reason at a time
+### 3. Commit one reason at a time
 
 For each planned commit:
 
-1. Stage that piece with `bin/bach add` (explicit `--paths`, `--hunks`, or `--lines`). Stable line IDs remain valid between commits, while hunk and numeric patch-line numbers shift.
-2. Read `git diff --staged --stat` and `bin/bach review --staged`. Unstage unrelated paths with `git restore --staged <path>`.
-3. Look only at root `package.json`, `Makefile`, and `pyproject.toml`. Run a defined typecheck, lint, or test when it takes under a minute; it reads the whole tree, so it is a rough signal, not proof this commit stands alone. Without one of those files, there is no repo check.
-4. Check the subject with `bin/bach check-message '<subject>'`. On failure, split the commit or shorten the subject and re-check.
-5. Commit with a safe message from [`MESSAGE.md`](references/MESSAGE.md).
-6. A hook failure has its own path: [`RECOVERY.md`](references/RECOVERY.md).
+1. Stage with `bin/bach add` (`--paths`, `--hunks`, or `--lines`; `--dry-run` previews). Stable line IDs survive other staging changes; hunk and numeric patch-line numbers shift.
+2. Inspect `git diff --staged --stat` and `bin/bach review --staged`; unstage unrelated paths with `git restore --staged <path>`.
+3. Look only at root `package.json`, `Makefile`, and `pyproject.toml`. Run a defined typecheck, lint, or test under a minute as a rough whole-tree signal; without one of those files there is no repo check.
+4. Validate with `bin/bach check-message '<subject>'` (on failure, split or shorten and re-check), then commit using [`MESSAGE.md`](references/MESSAGE.md). Hook failure: [`RECOVERY.md`](references/RECOVERY.md).
 
-Check: the staged diff holds exactly its planned paths, and the message passes `check-message` and follows `MESSAGE.md`.
+Check: the staged diff holds exactly its planned paths, and the subject passes `check-message` and follows `MESSAGE.md`.
 
-### 7. Verify
+### 4. Verify and push when asked
 
-Run `git status` and `git log --oneline -n 10`.
+Run `git status` and `git log --oneline -n 10`; re-run the repo check from step 3 if there was one (on failure: [`RECOVERY.md`](references/RECOVERY.md), stop before pushing). Check the commit count matches the plan and anything uncommitted has a stated reason.
 
-Check: the commit count matches the plan, and nothing is left uncommitted unless named with a reason.
+Then pick the destination from the user's words:
 
-Run the repo check once more when step 6 found one. On failure, follow [`RECOVERY.md`](references/RECOVERY.md) and stop before pushing.
-
-### 8. Push, only when asked
-
-Pick the destination from the user's words:
-
-- **Explicit `push to main`.** Permission to push `main` even if it is protected. Read `git status -sb` and `git remote -v`; use `origin` and push with `git push origin HEAD:main`. A commit on any local branch is pushed to `main`.
-- **`commit and push` / `push` without naming `main`.** Push the current branch to its configured upstream with `git push`. Read `git status -sb` first; if there is no upstream, report that and stop without pushing. Do not push to `main` from a different branch unless the user named `main`.
+- **Explicit `push to main`.** Permission to push `main` even if protected. Read `git status -sb` and `git remote -v`; push with `git push origin HEAD:main` from any local branch.
+- **`commit and push` / `push` without naming `main`.** Read `git status -sb`; push the current branch to its upstream with `git push`, or report and stop if there is no upstream. Do not push `main` from another branch unless the user named `main`.
 - **Neither.** Leave the push to the user and go to Report.
 
 Push only that ref: no force, tags, `--all`, or remote ref deletion. Report a rejection with its exact error; do not retry by rewriting remote history.
 
-Check: the push returned success, or its exact rejection is in the report.
+Check: commit count matches the plan, and the push succeeded or its exact rejection is in the report.
 
-### 9. Report
+### 5. Report
 
-End with a short reply:
+End with a short reply: commits in order (short hash and subject); what stays uncommitted and why, including default exclusions; each guessed type or scope; warnings (large files, line-ending churn, failed checks, non-Conventional history); the plan in one or two lines; and the push outcome when requested (remote, destination ref, pushed hash, or exact rejection).
 
-1. The commits in order: short hash and subject.
-2. What stays uncommitted, and why, including default exclusions.
-3. Each guessed type or scope.
-4. Warnings: large files, line-ending churn, failed checks, a repo without Conventional Commits.
-5. The plan you followed, in one or two lines.
-6. Push outcome when a push was requested: remote, destination ref, pushed hash, or exact rejection.
-
-Check: every commit and stated exclusion is named, every guess and warning is named, and the push outcome is named when requested. Claim success only with the commit list.
+Check: every commit, exclusion, guess, warning, and requested push outcome is named. Claim success only with the commit list.
