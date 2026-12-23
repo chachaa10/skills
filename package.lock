@@ -4,8 +4,8 @@ Lock {
       name: "diff"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.19"
-      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      ref: "refs/tags/v0.0.20"
+      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
       hash: "blake3:8be2c30cd6391d87759a95c0fd09fb5b49055130f5c4e3e52a08ac10ee943411"
       path: "pkg/diff"
       allow_ffi: true
@@ -15,9 +15,9 @@ Lock {
       name: "git"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.19"
-      commit: "2d107f137191b2c89b36998034017627a48fbf34"
-      hash: "blake3:51ac8c5078a8d1271248d194564670d6a1c9bada1458c15e37ad234dbf63f4af"
+      ref: "refs/tags/v0.0.20"
+      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
+      hash: "blake3:cf5560abcca085cde8bd69bceb72369f2a1ea1da2708c5dff08fc507dd19a82b"
       path: "pkg/git"
       deps: ["diff", "walk"]
       caps: [.Env, .Fs]
@@ -26,8 +26,8 @@ Lock {
       name: "walk"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.19"
-      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      ref: "refs/tags/v0.0.20"
+      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
       hash: "blake3:93dabafa80fafaf00dbc83bd6d2d36e446a9a8f9e37697cdaa3f169ce7d051b0"
       path: "pkg/walk"
       caps: [.Env, .Fs]

@@ -11,7 +11,7 @@ Focused fixes, regression tests, and documentation improvements are welcome.
 
 ## Development setup
 
-Install Blood 0.0.19+ and add it to your PATH (Clang 16+ is required to compile Blood programs):
+Install Blood 0.0.20 (pinned) and add it to your PATH (Clang 16+ is required to compile Blood programs):
 
 ```bash
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
