@@ -4,9 +4,9 @@ Lock {
       name: "diff"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.20"
-      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
-      hash: "blake3:8be2c30cd6391d87759a95c0fd09fb5b49055130f5c4e3e52a08ac10ee943411"
+      ref: "refs/tags/v0.0.23"
+      commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+      hash: "blake3:87cbf798c8b66683df05f2beb3fbdf5af171364860f054f1c29c2f641bb5ae97"
       path: "pkg/diff"
       allow_ffi: true
       allow_callbacks: ["blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified", "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified", "blood_edit_find", "blood_edit_replace"]
@@ -15,9 +15,9 @@ Lock {
       name: "git"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.20"
-      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
-      hash: "blake3:cf5560abcca085cde8bd69bceb72369f2a1ea1da2708c5dff08fc507dd19a82b"
+      ref: "refs/tags/v0.0.23"
+      commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+      hash: "blake3:7d920e4fc077a43f8c34c380b6ac83cd3b79ef028cfc95cf69729ab039620b51"
       path: "pkg/git"
       deps: ["diff", "walk"]
       caps: [.Env, .Fs]
@@ -26,9 +26,9 @@ Lock {
       name: "walk"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.20"
-      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
-      hash: "blake3:93dabafa80fafaf00dbc83bd6d2d36e446a9a8f9e37697cdaa3f169ce7d051b0"
+      ref: "refs/tags/v0.0.23"
+      commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+      hash: "blake3:7b3af02be0d900f18e44b8b5431eb3736f4f8569f7835766e0f9f7ba3741eb17"
       path: "pkg/walk"
       caps: [.Env, .Fs]
       allow_ffi: true

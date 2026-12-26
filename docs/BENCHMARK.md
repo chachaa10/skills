@@ -1,6 +1,6 @@
 # Benchmark: `bach` (Blood) vs `git` plumbing vs the previous Node stager
 
-Measured on Linux x86-64, `bach 0.0.20` native binary, Node v26.13.1, system `git`, median of 7 warm runs (`min` in parentheses). Each timing includes process startup. Before every staging run the index was reset with `git read-tree HEAD` so all three tools saw identical starting state.
+Measured on Linux x86-64, `bach` native binary built with Blood 0.0.20 (the pinned toolchain at measurement time; the repo now pins 0.0.23 and these numbers have not been re-measured), Node v26.13.1, system `git`, median of 7 warm runs (`min` in parentheses). Each timing includes process startup. Before every staging run the index was reset with `git read-tree HEAD` so all three tools saw identical starting state.
 
 Baseline is the previous `git-add-hunks.js` + `git-commit/dist/*.js` extracted from `HEAD` before the Blood rewrite.
 

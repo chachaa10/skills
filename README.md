@@ -84,7 +84,7 @@ Full workflow details live in [`git-commit/SKILL.md`](git-commit/SKILL.md). Arch
 
 ## Development
 
-Contributors need [Blood 0.0.20](https://github.com/anomalyco/blood) (pinned — Blood is pre-alpha with no back-compat before 1.0) and Clang 16+. The committed `git-commit/bin/bach` binary requires no build or install step for users.
+Contributors need [Blood 0.0.23](https://github.com/anomalyco/blood) (pinned — Blood is pre-alpha with no back-compat before 1.0) and Clang 16+. The committed `git-commit/bin/bach` binary requires no build or install step for users.
 
 ```bash
 export PATH="$HOME/.blood/bin:$PATH"
